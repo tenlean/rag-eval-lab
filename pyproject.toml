@@ -9,8 +9,11 @@ requires-python = ">=3.12"
 dependencies = [
     "beautifulsoup4>=4.15.0",
     "markdown-it-py>=4.3.0",
+    "numpy>=2.5.5",
     "pydantic>=2.14.4",
     "pypdf>=7.3.0",
+    "sentence-transformers>=6.3.0",
+    "torch>=2.15.0",
     "typer>=0.29.3",
 ]
 
@@ -34,6 +37,10 @@ python_version = "3.12"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Tests marked `model` load a real embedding model (downloaded on first run),
+# so they're skipped by default. Run them with `uv run pytest -m model`.
+addopts = "-m 'not model'"
+markers = ["model: loads a real embedding model from Hugging Face"]
 
 [dependency-groups]
 dev = [
@@ -41,3 +48,13 @@ dev = [
     "pytest>=9.2.0",
     "ruff>=0.17.6",
 ]
+
+# Install the CPU-only PyTorch build on Linux and Windows (macOS wheels on PyPI
+# are already CPU-only). It avoids several GB of CUDA libraries.
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform != 'darwin'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true

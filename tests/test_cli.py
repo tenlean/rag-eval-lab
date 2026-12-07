@@ -17,7 +17,8 @@ def config_path(tmp_path: Path) -> Path:
     path = tmp_path / "rag.toml"
     path.write_text(
         f'[paths]\nindex_dir = "{(tmp_path / "index").as_posix()}"\n'
-        "[chunking]\nchunk_size = 200\nchunk_overlap = 20\n",
+        "[chunking]\nchunk_size = 200\nchunk_overlap = 20\n"
+        '[embedding]\nmodel = "fake-model"\n',
         encoding="utf-8",
     )
     return path

@@ -1,0 +1,48 @@
+"""Test doubles that stand in for real models, so tests run offline and fast."""
+
+import hashlib
+import re
+from collections.abc import Sequence
+
+import numpy as np
+
+from rag_eval_lab.embedding import Vector, Vectors
+
+
+class FakeEmbedder:
+    """A deterministic bag-of-words embedder.
+
+    Each lowercase word is hashed into one of `dimension` slots and the counts
+    are normalized to unit length. Texts that share words get similar vectors,
+    which is enough to test retrieval without a real model.
+    """
+
+    def __init__(self, model_name: str = "fake-model", dimension: int = 64) -> None:
+        self._model_name = model_name
+        self._dimension = dimension
+        self.embedded_documents: list[str] = []
+        """Every document text embedded so far, to check what was (re)embedded."""
+
+    @property
+    def model_name(self) -> str:
+        return self._model_name
+
+    @property
+    def dimension(self) -> int:
+        return self._dimension
+
+    def embed_documents(self, texts: Sequence[str]) -> Vectors:
+        self.embedded_documents.extend(texts)
+        rows = [self._embed(text) for text in texts]
+        return np.array(rows, dtype=np.float32).reshape(len(rows), self._dimension)
+
+    def embed_query(self, text: str) -> Vector:
+        return self._embed(text)
+
+    def _embed(self, text: str) -> Vector:
+        vector = np.zeros(self._dimension, dtype=np.float32)
+        for word in re.findall(r"\w+", text.lower()):
+            slot = int(hashlib.sha256(word.encode()).hexdigest(), 16) % self._dimension
+            vector[slot] += 1.0
+        norm = np.linalg.norm(vector)
+        return vector / norm if norm > 0 else vector

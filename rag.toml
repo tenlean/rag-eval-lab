@@ -11,3 +11,13 @@ chunk_size = 1000
 # Characters repeated between consecutive pieces of a paragraph that is too
 # long to fit in one chunk.
 chunk_overlap = 150
+
+[embedding]
+# Local sentence-transformers model, downloaded from Hugging Face on first use.
+# See docs/decisions/004-embedding-model.md.
+backend = "sentence-transformers"
+model = "BAAI/bge-small-en-v1.5"
+# Texts embedded per batch.
+batch_size = 32
+# BGE models expect this instruction in front of queries (not documents).
+query_instruction = "Represent this sentence for searching relevant passages: "

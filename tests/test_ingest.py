@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from rag_eval_lab import ingest
-from rag_eval_lab.config import ChunkingSettings, PathSettings, Settings
+from rag_eval_lab.config import ChunkingSettings, EmbeddingSettings, PathSettings, Settings
 from rag_eval_lab.ingest import (
     CHUNKS_FILENAME,
     MANIFEST_FILENAME,
@@ -23,6 +23,7 @@ def make_settings(index_dir: Path, chunk_size: int = 1000, chunk_overlap: int = 
     return Settings(
         paths=PathSettings(index_dir=index_dir),
         chunking=ChunkingSettings(chunk_size=chunk_size, chunk_overlap=chunk_overlap),
+        embedding=EmbeddingSettings(model="fake-model"),
     )
 
 

@@ -7,7 +7,7 @@ silently falling back to a default.
 
 import tomllib
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -44,6 +44,23 @@ class ChunkingSettings(BaseModel):
         return self
 
 
+class EmbeddingSettings(BaseModel):
+    """Which model turns text into vectors.
+
+    The model has no default here: it must be named in rag.toml, so the code
+    never hard-codes one.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    backend: Literal["sentence-transformers"] = "sentence-transformers"
+    model: str = Field(min_length=1)
+    batch_size: int = Field(default=32, gt=0)
+    query_instruction: str = ""
+    """Text put in front of every query (not documents). Some models, such as
+    BGE, are trained to expect one."""
+
+
 class Settings(BaseModel):
     """All settings for a run."""
 
@@ -51,6 +68,7 @@ class Settings(BaseModel):
 
     paths: PathSettings = PathSettings()
     chunking: ChunkingSettings = ChunkingSettings()
+    embedding: EmbeddingSettings
 
 
 def load_settings(
