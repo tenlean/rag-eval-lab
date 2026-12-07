@@ -1,11 +1,26 @@
-"""Tests for the command-line interface (R10)."""
+"""Tests for the command-line interface (R10, N5)."""
 
+from pathlib import Path
+
+import pytest
 from typer.testing import CliRunner
 
 from rag_eval_lab import __version__
 from rag_eval_lab.cli import app
+from rag_eval_lab.ingest import CHUNKS_FILENAME, load_chunks
 
 runner = CliRunner()
+
+
+@pytest.fixture
+def config_path(tmp_path: Path) -> Path:
+    path = tmp_path / "rag.toml"
+    path.write_text(
+        f'[paths]\nindex_dir = "{(tmp_path / "index").as_posix()}"\n'
+        "[chunking]\nchunk_size = 200\nchunk_overlap = 20\n",
+        encoding="utf-8",
+    )
+    return path
 
 
 def test_version_prints_package_version() -> None:
@@ -13,3 +28,91 @@ def test_version_prints_package_version() -> None:
 
     assert result.exit_code == 0
     assert result.stdout.strip() == __version__
+
+
+def test_ingest_produces_deterministic_chunks(
+    docs_dir: Path, tmp_path: Path, config_path: Path
+) -> None:
+    """M1 acceptance check (R1.3, R2.3): `ingest` writes chunks, a re-run skips every
+    file, and a fresh ingest elsewhere produces byte-identical chunks."""
+    first = runner.invoke(app, ["ingest", str(docs_dir), "--config", str(config_path)])
+    assert first.exit_code == 0, first.output
+    assert "added      4" in first.stdout
+
+    rerun = runner.invoke(app, ["ingest", str(docs_dir), "--config", str(config_path)])
+    assert rerun.exit_code == 0, rerun.output
+    assert "unchanged  4" in rerun.stdout
+
+    fresh_index = tmp_path / "fresh-index"
+    fresh = runner.invoke(
+        app,
+        ["ingest", str(docs_dir), "--config", str(config_path), "--index-dir", str(fresh_index)],
+    )
+    assert fresh.exit_code == 0, fresh.output
+
+    original_chunks = (tmp_path / "index" / CHUNKS_FILENAME).read_bytes()
+    assert original_chunks
+    assert (fresh_index / CHUNKS_FILENAME).read_bytes() == original_chunks
+
+
+def test_cli_flags_override_config(docs_dir: Path, tmp_path: Path, config_path: Path) -> None:
+    """N2: CLI flags take precedence over rag.toml."""
+    result = runner.invoke(
+        app,
+        [
+            "ingest",
+            str(docs_dir),
+            "--config",
+            str(config_path),
+            "--chunk-size",
+            "50",
+            "--chunk-overlap",
+            "10",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert max(len(chunk.text) for chunk in load_chunks(tmp_path / "index")) <= 50
+
+
+def test_verbose_logs_stage_timings(docs_dir: Path, config_path: Path) -> None:
+    """N5: --verbose shows each stage's timing."""
+    result = runner.invoke(
+        app, ["ingest", str(docs_dir), "--config", str(config_path), "--verbose"]
+    )
+
+    assert result.exit_code == 0, result.output
+    for stage in ("discover_files", "load_and_chunk", "save_index", "ingest"):
+        assert f"stage={stage} duration_ms=" in result.stderr
+
+
+def test_without_verbose_no_debug_logs(docs_dir: Path, config_path: Path) -> None:
+    result = runner.invoke(app, ["ingest", str(docs_dir), "--config", str(config_path)])
+
+    assert "stage=" not in result.stderr
+
+
+def test_unreadable_file_exits_with_error(docs_dir: Path, config_path: Path) -> None:
+    (docs_dir / "broken.txt").write_bytes(b"\xff\xfe")
+
+    result = runner.invoke(app, ["ingest", str(docs_dir), "--config", str(config_path)])
+
+    assert result.exit_code == 1
+    assert "failed     1" in result.stdout
+    assert "broken.txt" in result.stderr
+
+
+def test_missing_directory_exits_with_error(tmp_path: Path, config_path: Path) -> None:
+    result = runner.invoke(app, ["ingest", str(tmp_path / "nope"), "--config", str(config_path)])
+
+    assert result.exit_code == 1
+    assert "Not a directory" in result.stderr
+
+
+def test_invalid_config_exits_with_error(docs_dir: Path, tmp_path: Path) -> None:
+    result = runner.invoke(
+        app, ["ingest", str(docs_dir), "--config", str(tmp_path / "missing.toml")]
+    )
+
+    assert result.exit_code == 1
+    assert "Config file not found" in result.stderr

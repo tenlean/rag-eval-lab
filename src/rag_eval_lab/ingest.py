@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict
 from rag_eval_lab.chunking import chunk_document
 from rag_eval_lab.config import ChunkingSettings, Settings
 from rag_eval_lab.loaders import SUPPORTED_SUFFIXES, DocumentLoadError, load_document
+from rag_eval_lab.log import timed
 from rag_eval_lab.models import Chunk
 
 CHUNKS_FILENAME = "chunks.jsonl"
@@ -68,33 +69,39 @@ def ingest_directory(source_dir: Path, settings: Settings) -> IngestReport:
     if not source_dir.is_dir():
         raise IngestError(f"Not a directory: {source_dir}")
     index_dir = settings.paths.index_dir
-    previous_manifest, previous_chunks = _load_previous(index_dir, settings.chunking)
+    with timed("load_previous_index"):
+        previous_manifest, previous_chunks = _load_previous(index_dir, settings.chunking)
+    with timed("discover_files"):
+        files = discover_files(source_dir)
 
     report = IngestReport()
     entries: dict[str, ManifestEntry] = {}
     chunks: list[Chunk] = []
-    for path, source in discover_files(source_dir):
-        data = path.read_bytes()
-        content_hash = hashlib.sha256(data).hexdigest()
-        previous = previous_manifest.get(source)
-        saved_chunks = previous_chunks.get(source, [])
-        if _can_reuse(previous, content_hash, saved_chunks):
-            report.unchanged.append(source)
-            file_chunks = saved_chunks
-        else:
-            try:
-                file_chunks = chunk_document(load_document(source, data), settings.chunking)
-            except DocumentLoadError as error:
-                logger.warning("Skipping %s: %s", source, error)
-                report.failed[source] = str(error)
-                continue
-            (report.added if previous is None else report.updated).append(source)
-        entries[source] = ManifestEntry(content_hash=content_hash, chunk_count=len(file_chunks))
-        chunks.extend(file_chunks)
+    with timed("load_and_chunk"):
+        for path, source in files:
+            data = path.read_bytes()
+            content_hash = hashlib.sha256(data).hexdigest()
+            previous = previous_manifest.get(source)
+            saved_chunks = previous_chunks.get(source, [])
+            if _can_reuse(previous, content_hash, saved_chunks):
+                report.unchanged.append(source)
+                file_chunks = saved_chunks
+            else:
+                try:
+                    file_chunks = chunk_document(load_document(source, data), settings.chunking)
+                except DocumentLoadError as error:
+                    logger.warning("Skipping %s: %s", source, error)
+                    report.failed[source] = str(error)
+                    continue
+                (report.added if previous is None else report.updated).append(source)
+            logger.debug("file=%s chunks=%d", source, len(file_chunks))
+            entries[source] = ManifestEntry(content_hash=content_hash, chunk_count=len(file_chunks))
+            chunks.extend(file_chunks)
 
     report.removed = sorted(set(previous_manifest) - set(entries) - set(report.failed))
     report.chunk_count = len(chunks)
-    _save(index_dir, Manifest(chunking=settings.chunking, files=entries), chunks)
+    with timed("save_index"):
+        _save(index_dir, Manifest(chunking=settings.chunking, files=entries), chunks)
     return report
 
 
