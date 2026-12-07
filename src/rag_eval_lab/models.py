@@ -1,5 +1,7 @@
 """Typed data passed between pipeline stages."""
 
+from typing import NamedTuple
+
 from pydantic import BaseModel, ConfigDict
 
 HeadingPath = tuple[str, ...]
@@ -52,3 +54,10 @@ class Chunk(BaseModel):
     start: int
     end: int
     text: str
+
+
+class ScoredChunkId(NamedTuple):
+    """A chunk ID with a retriever's score for it. Higher is better."""
+
+    chunk_id: str
+    score: float

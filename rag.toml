@@ -11,3 +11,33 @@ chunk_size = 1000
 # Characters repeated between consecutive pieces of a paragraph that is too
 # long to fit in one chunk.
 chunk_overlap = 150
+
+[embedding]
+# Local sentence-transformers model, downloaded from Hugging Face on first use.
+# See docs/decisions/004-embedding-model.md.
+backend = "sentence-transformers"
+model = "BAAI/bge-small-en-v1.5"
+# Texts embedded per batch.
+batch_size = 32
+# BGE models expect this instruction in front of queries (not documents).
+query_instruction = "Represent this sentence for searching relevant passages: "
+
+[indexing]
+# Put each chunk's heading path (e.g. "Guide > Installing") in front of its
+# text before embedding and keyword indexing, so a chunk carries its topic.
+include_heading_path = true
+
+[retrieval]
+# How chunks are found: "vector" (semantic similarity), "bm25" (keywords) or
+# "hybrid" (both, merged with reciprocal rank fusion).
+mode = "hybrid"
+# How many chunks to return.
+k = 5
+# BM25 parameters (Lucene's defaults). k1: how quickly repeated words stop
+# adding to the score. b: how strongly long chunks are penalized (0 to 1).
+bm25_k1 = 1.2
+bm25_b = 0.75
+# Hybrid mode: each retriever's top results are merged with reciprocal rank
+# fusion, score = sum of 1 / (rrf_k + rank). 60 is the value from the RRF paper.
+hybrid_candidates = 50
+rrf_k = 60

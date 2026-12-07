@@ -6,9 +6,20 @@ from typing import Annotated, Any, NoReturn
 import typer
 
 from rag_eval_lab import __version__
-from rag_eval_lab.config import DEFAULT_CONFIG_PATH, ConfigError, Settings, load_settings
+from rag_eval_lab.config import (
+    DEFAULT_CONFIG_PATH,
+    ConfigError,
+    RetrievalMode,
+    Settings,
+    load_settings,
+)
+from rag_eval_lab.embedding import EmbeddingError, create_embedder
+from rag_eval_lab.indexing import HEADING_SEPARATOR
 from rag_eval_lab.ingest import IngestError, ingest_directory
+from rag_eval_lab.loaders import normalize_whitespace
 from rag_eval_lab.log import configure_logging, timed
+from rag_eval_lab.retrieval import Hit, RetrievalError, RetrievalResult, SearchIndex
+from rag_eval_lab.vector_store import VectorIndexError
 
 app = typer.Typer(
     help="Answer questions over documents with citations, and measure how well it works.",
@@ -58,7 +69,7 @@ def ingest(
     ] = None,
     verbose: VerboseOption = False,
 ) -> None:
-    """Load, chunk and save documents. Files that haven't changed since the last run are skipped."""
+    """Load, chunk, embed and save documents. Unchanged files and chunks are skipped."""
     configure_logging(verbose)
     settings = _load_settings_or_exit(
         config,
@@ -69,8 +80,10 @@ def ingest(
     )
     try:
         with timed("ingest"):
-            report = ingest_directory(source_dir, settings)
-    except IngestError as error:
+            report = ingest_directory(
+                source_dir, settings, lambda: create_embedder(settings.embedding)
+            )
+    except (IngestError, EmbeddingError) as error:
         _exit_with_error(str(error))
 
     typer.echo(f"Ingested {source_dir} into {settings.paths.index_dir}")
@@ -81,10 +94,76 @@ def ingest(
         ("removed", len(report.removed)),
         ("failed", len(report.failed)),
         ("chunks", report.chunk_count),
+        ("embedded", report.embedded_count),
     ):
         typer.echo(f"  {label:<10} {count}")
     if report.failed:
         _exit_with_error(f"{len(report.failed)} file(s) could not be read; see the warnings above.")
+
+
+@app.command()
+def ask(
+    question: Annotated[str, typer.Argument(help="The question to search the documents for.")],
+    config: ConfigOption = DEFAULT_CONFIG_PATH,
+    mode: Annotated[
+        RetrievalMode | None,
+        typer.Option(help="vector, bm25 or hybrid. Overrides retrieval.mode."),
+    ] = None,
+    k: Annotated[
+        int | None, typer.Option("-k", help="How many chunks to return. Overrides retrieval.k.")
+    ] = None,
+    explain: Annotated[
+        bool, typer.Option("--explain", help="Show scores, ranks and each chunk's full text.")
+    ] = False,
+    verbose: VerboseOption = False,
+) -> None:
+    """Find the chunks most relevant to a question.
+
+    Answer generation arrives in a later milestone; for now this shows what
+    would be passed to the model.
+    """
+    configure_logging(verbose)
+    settings = _load_settings_or_exit(config, {"retrieval": {"mode": mode, "k": k}})
+    try:
+        with timed("load_index"):
+            index = SearchIndex.load(settings, lambda: create_embedder(settings.embedding))
+        with timed("retrieve"):
+            result = index.retrieve(question, settings.retrieval.mode, settings.retrieval.k)
+    except (RetrievalError, VectorIndexError, EmbeddingError) as error:
+        _exit_with_error(str(error))
+    _print_result(result, explain)
+
+
+def _print_result(result: RetrievalResult, explain: bool) -> None:
+    typer.echo(f"Top {len(result.hits)} of k={result.k} chunks ({result.mode}) for: {result.query}")
+    if not result.hits:
+        typer.echo("No matching chunks.")
+    for hit in result.hits:
+        typer.echo("")
+        typer.echo(f"{hit.rank}. [{hit.chunk.id}] {HEADING_SEPARATOR.join(hit.chunk.heading_path)}")
+        if explain:
+            _print_explanation(hit)
+        else:
+            typer.echo(f"   {_snippet(hit.chunk.text)}")
+
+
+def _print_explanation(hit: Hit) -> None:
+    """Score, per-retriever ranks (hybrid), offsets and the chunk's full text."""
+    details = [f"score={hit.score:.4f}"]
+    if hit.component_ranks:
+        details += [
+            f"{name} #{hit.component_ranks[name]}" if name in hit.component_ranks else f"{name} -"
+            for name in ("vector", "bm25")
+        ]
+    details.append(f"chars {hit.chunk.start}-{hit.chunk.end}")
+    typer.echo("   " + " | ".join(details))
+    for line in hit.chunk.text.splitlines():
+        typer.echo(f"   > {line}")
+
+
+def _snippet(text: str, limit: int = 160) -> str:
+    flat = normalize_whitespace(text)
+    return flat if len(flat) <= limit else flat[: limit - 3].rstrip() + "..."
 
 
 def _load_settings_or_exit(path: Path, overrides: dict[str, dict[str, Any]]) -> Settings:

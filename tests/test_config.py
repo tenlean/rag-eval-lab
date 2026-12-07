@@ -25,7 +25,8 @@ def test_repository_config_is_valid() -> None:
 def test_values_are_read_from_file(tmp_path: Path) -> None:
     path = write_config(
         tmp_path,
-        '[paths]\nindex_dir = "out"\n[chunking]\nchunk_size = 300\nchunk_overlap = 20\n',
+        '[paths]\nindex_dir = "out"\n[chunking]\nchunk_size = 300\nchunk_overlap = 20\n'
+        '[embedding]\nmodel = "some/model"\n',
     )
 
     settings = load_settings(path)
@@ -35,15 +36,25 @@ def test_values_are_read_from_file(tmp_path: Path) -> None:
     assert settings.chunking.chunk_overlap == 20
 
 
-def test_missing_sections_use_defaults(tmp_path: Path) -> None:
-    settings = load_settings(write_config(tmp_path, ""))
+def test_missing_optional_sections_use_defaults(tmp_path: Path) -> None:
+    settings = load_settings(write_config(tmp_path, '[embedding]\nmodel = "some/model"\n'))
 
     assert settings.chunking.chunk_size == 1000
+    assert settings.embedding.batch_size == 32
+
+
+def test_embedding_model_must_be_configured(tmp_path: Path) -> None:
+    """The model name lives only in rag.toml, never as a default in code."""
+    with pytest.raises(ConfigError, match="embedding"):
+        load_settings(write_config(tmp_path, ""))
 
 
 def test_overrides_replace_file_values_and_ignore_none(tmp_path: Path) -> None:
     """CLI flags override the file; unset flags (None) leave it alone (N2)."""
-    path = write_config(tmp_path, "[chunking]\nchunk_size = 300\nchunk_overlap = 20\n")
+    path = write_config(
+        tmp_path,
+        '[chunking]\nchunk_size = 300\nchunk_overlap = 20\n[embedding]\nmodel = "some/model"\n',
+    )
 
     settings = load_settings(path, {"chunking": {"chunk_size": 500, "chunk_overlap": None}})
 
