@@ -3,7 +3,7 @@
 import pytest
 from conftest import FIXTURE_DOCS, make_pdf
 
-from rag_eval_lab.loaders import DocumentLoadError, load_document
+from rag_eval_lab.loaders import DocumentBuilder, DocumentLoadError, load_document
 from rag_eval_lab.models import Document
 
 
@@ -123,3 +123,12 @@ def test_invalid_utf8_gives_clear_error() -> None:
 def test_corrupt_pdf_gives_clear_error() -> None:
     with pytest.raises(DocumentLoadError, match="could not read PDF"):
         load_document("bad.pdf", b"not a pdf")
+
+
+def test_preformatted_text_drops_surrounding_blank_lines_but_keeps_indent() -> None:
+    builder = DocumentBuilder()
+    builder.preformatted("  \n    indented()\n  \n")
+
+    document = builder.build("code.md")
+
+    assert document.text == "    indented()"

@@ -76,8 +76,8 @@ class DocumentBuilder:
 
     def preformatted(self, text: str) -> None:
         """Add code or other preformatted text, keeping its line breaks and indentation."""
-        lines = [line.rstrip() for line in text.strip("\n").splitlines()]
-        self._add_block("\n".join(lines))
+        lines = [line.rstrip() for line in text.splitlines()]
+        self._add_block("\n".join(lines).strip("\n"))
 
     def build(self, source: str) -> Document:
         return Document(source=source, text="".join(self._parts), blocks=list(self._blocks))
