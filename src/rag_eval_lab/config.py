@@ -1,0 +1,85 @@
+"""Load settings from `rag.toml` and apply command-line overrides.
+
+All configuration lives in one TOML file (N2). Each section maps to a Pydantic
+model, so a typo or an invalid value fails loudly at startup instead of
+silently falling back to a default.
+"""
+
+import tomllib
+from pathlib import Path
+from typing import Any, Self
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+DEFAULT_CONFIG_PATH = Path("rag.toml")
+
+
+class ConfigError(Exception):
+    """Raised when the configuration file is missing or invalid."""
+
+
+class PathSettings(BaseModel):
+    """Where generated files are written."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    index_dir: Path = Path("index")
+
+
+class ChunkingSettings(BaseModel):
+    """How documents are split into chunks. Sizes are in characters."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    chunk_size: int = Field(default=1000, gt=0)
+    chunk_overlap: int = Field(default=150, ge=0)
+
+    @model_validator(mode="after")
+    def overlap_smaller_than_size(self) -> Self:
+        if self.chunk_overlap >= self.chunk_size:
+            raise ValueError(
+                f"chunk_overlap ({self.chunk_overlap}) must be smaller than "
+                f"chunk_size ({self.chunk_size})"
+            )
+        return self
+
+
+class Settings(BaseModel):
+    """All settings for a run."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    paths: PathSettings = PathSettings()
+    chunking: ChunkingSettings = ChunkingSettings()
+
+
+def load_settings(
+    path: Path = DEFAULT_CONFIG_PATH, overrides: dict[str, dict[str, Any]] | None = None
+) -> Settings:
+    """Read settings from a TOML file, then apply overrides (usually CLI flags).
+
+    `overrides` is keyed by section, e.g. `{"chunking": {"chunk_size": 500}}`.
+    Values that are None are ignored, so unset CLI flags can be passed straight through.
+    """
+    if not path.is_file():
+        raise ConfigError(f"Config file not found: {path}")
+    try:
+        with path.open("rb") as file:
+            raw = tomllib.load(file)
+    except tomllib.TOMLDecodeError as error:
+        raise ConfigError(f"Could not parse {path}: {error}") from error
+
+    merged = _merge_overrides(raw, overrides or {})
+    try:
+        return Settings.model_validate(merged)
+    except ValidationError as error:
+        raise ConfigError(f"Invalid settings in {path}:\n{error}") from error
+
+
+def _merge_overrides(raw: dict[str, Any], overrides: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    merged = {section: dict(values) for section, values in raw.items()}
+    for section, values in overrides.items():
+        for key, value in values.items():
+            if value is not None:
+                merged.setdefault(section, {})[key] = value
+    return merged

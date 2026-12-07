@@ -1,0 +1,13 @@
+# rag-eval-lab configuration. Every setting can be overridden by a CLI flag.
+# Secrets never go here; see .env.example.
+
+[paths]
+# Where chunks, indexes and the ingest manifest are written (gitignored).
+index_dir = "index"
+
+[chunking]
+# Maximum chunk length, in characters.
+chunk_size = 1000
+# Characters repeated between consecutive pieces of a paragraph that is too
+# long to fit in one chunk.
+chunk_overlap = 150

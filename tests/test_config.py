@@ -1,0 +1,76 @@
+"""Tests for loading settings from rag.toml (N2)."""
+
+from pathlib import Path
+
+import pytest
+
+from rag_eval_lab.config import ConfigError, load_settings
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def write_config(tmp_path: Path, text: str) -> Path:
+    path = tmp_path / "rag.toml"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_repository_config_is_valid() -> None:
+    """The rag.toml committed to the repo must always load (N2)."""
+    settings = load_settings(REPO_ROOT / "rag.toml")
+
+    assert settings.chunking.chunk_size > settings.chunking.chunk_overlap
+
+
+def test_values_are_read_from_file(tmp_path: Path) -> None:
+    path = write_config(
+        tmp_path,
+        '[paths]\nindex_dir = "out"\n[chunking]\nchunk_size = 300\nchunk_overlap = 20\n',
+    )
+
+    settings = load_settings(path)
+
+    assert settings.paths.index_dir == Path("out")
+    assert settings.chunking.chunk_size == 300
+    assert settings.chunking.chunk_overlap == 20
+
+
+def test_missing_sections_use_defaults(tmp_path: Path) -> None:
+    settings = load_settings(write_config(tmp_path, ""))
+
+    assert settings.chunking.chunk_size == 1000
+
+
+def test_overrides_replace_file_values_and_ignore_none(tmp_path: Path) -> None:
+    """CLI flags override the file; unset flags (None) leave it alone (N2)."""
+    path = write_config(tmp_path, "[chunking]\nchunk_size = 300\nchunk_overlap = 20\n")
+
+    settings = load_settings(path, {"chunking": {"chunk_size": 500, "chunk_overlap": None}})
+
+    assert settings.chunking.chunk_size == 500
+    assert settings.chunking.chunk_overlap == 20
+
+
+def test_overlap_must_be_smaller_than_size(tmp_path: Path) -> None:
+    path = write_config(tmp_path, "[chunking]\nchunk_size = 100\nchunk_overlap = 100\n")
+
+    with pytest.raises(ConfigError, match="chunk_overlap"):
+        load_settings(path)
+
+
+def test_unknown_keys_are_rejected(tmp_path: Path) -> None:
+    """A typo in rag.toml should fail loudly, not fall back to a default."""
+    path = write_config(tmp_path, "[chunking]\nchunk_sise = 300\n")
+
+    with pytest.raises(ConfigError, match="chunk_sise"):
+        load_settings(path)
+
+
+def test_missing_file_gives_clear_error(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="not found"):
+        load_settings(tmp_path / "nope.toml")
+
+
+def test_malformed_toml_gives_clear_error(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="Could not parse"):
+        load_settings(write_config(tmp_path, "[chunking\n"))
