@@ -33,3 +33,22 @@ class Document(BaseModel):
     """Path relative to the ingested directory, with forward slashes."""
     text: str
     blocks: list[Block]
+
+
+class Chunk(BaseModel):
+    """A piece of a document small enough to embed and cite (R2.2).
+
+    `id` is `<source>#<index>`, e.g. `guide.md#12`: stable as long as the source
+    file and chunking settings don't change. `text` is exactly
+    `document.text[start:end]`.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    source: str
+    index: int
+    heading_path: HeadingPath
+    start: int
+    end: int
+    text: str
