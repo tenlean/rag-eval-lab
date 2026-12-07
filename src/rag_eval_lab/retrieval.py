@@ -14,8 +14,8 @@ from pydantic import BaseModel, ConfigDict
 from rag_eval_lab.config import RetrievalMode, Settings
 from rag_eval_lab.embedding import Embedder
 from rag_eval_lab.ingest import CHUNKS_FILENAME, load_chunks
-from rag_eval_lab.models import Chunk
-from rag_eval_lab.vector_store import NumpyVectorStore, ScoredChunkId, VectorStore
+from rag_eval_lab.models import Chunk, ScoredChunkId
+from rag_eval_lab.vector_store import NumpyVectorStore, VectorStore
 
 
 class RetrievalError(Exception):

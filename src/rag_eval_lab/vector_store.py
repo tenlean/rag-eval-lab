@@ -14,13 +14,14 @@ On disk it is two files in the index directory:
 
 import io
 from pathlib import Path
-from typing import NamedTuple, Protocol
+from typing import Protocol
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from rag_eval_lab.embedding import Vector, Vectors
 from rag_eval_lab.files import write_atomically
+from rag_eval_lab.models import ScoredChunkId
 
 VECTORS_FILENAME = "vectors.npy"
 VECTOR_INFO_FILENAME = "vectors.json"
@@ -28,11 +29,6 @@ VECTOR_INFO_FILENAME = "vectors.json"
 
 class VectorIndexError(Exception):
     """Raised when the vector index is missing, damaged or built with another model."""
-
-
-class ScoredChunkId(NamedTuple):
-    chunk_id: str
-    score: float
 
 
 class VectorStore(Protocol):
