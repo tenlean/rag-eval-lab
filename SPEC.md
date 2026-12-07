@@ -21,10 +21,10 @@ The point of the project is not just a working pipeline. It's **evidence**: numb
 | Vector store | Embedded, no server | Behind a `VectorStore` interface. Pick the library in M2 and record why in `docs/decisions/` |
 | Keyword search | BM25 | |
 | Reranker | Local cross-encoder | Behind a `Reranker` interface; can be turned off |
-| Answer model | Claude via the Anthropic Python SDK | Model name in config, never hard-coded |
+| Generation model | Claude via the Anthropic Python SDK, or a local model served by Ollama | Behind a `ChatModel` interface (R11); provider and model name in config, never hard-coded |
 | Tests / lint | pytest, ruff, mypy (strict on `src/`) | |
 
-Everything must run without a paid API key except answer generation and LLM-judged metrics, which need `ANTHROPIC_API_KEY`.
+The whole system runs for free with a local model. Claude is optional and used for headline benchmark runs; `ANTHROPIC_API_KEY` is only needed when the provider is set to `anthropic`.
 
 ## 3. Functional requirements
 
@@ -53,10 +53,10 @@ Everything must run without a paid API key except answer generation and LLM-judg
 - R5.2 Reranking can be switched off, so its effect is measurable.
 
 ### R6 Answer generation
-- R6.1 Claude answers using **only** the final chunks, citing chunk IDs inline, e.g. `[c:guide.md#12]`.
+- R6.1 The configured model answers using **only** the final chunks, citing chunk IDs inline, e.g. `[c:guide.md#12]`.
 - R6.2 If the chunks don't contain the answer, the system returns an explicit "not found in the documents" answer instead of guessing.
 - R6.3 Every citation is checked after generation: it must refer to a chunk that was actually provided. Invalid citations are flagged, not silently dropped.
-- R6.4 Each answer records the model, token usage, latency and the exact chunks it saw.
+- R6.4 Each answer records the provider, model, token usage, latency and the exact chunks it saw.
 
 ### R7 Evaluation set
 - R7.1 A public, permissively licensed corpus is chosen in M3, with its source and licence recorded in `data/README.md`.
@@ -70,6 +70,7 @@ Everything must run without a paid API key except answer generation and LLM-judg
 - R8.2 Answers: citation validity, faithfulness (is each claim supported by its cited chunk — LLM-judged, with the judge prompt in the repo), abstention precision and recall.
 - R8.3 Cost and latency per question and in total.
 - R8.4 Each eval run writes a results file with the config, git commit and timestamp, so runs can be compared.
+- R8.5 `eval --compare <config-a> <config-b>` runs the same question set under two configurations (for example a local model and Claude) and reports every metric and failure count side by side.
 
 ### R9 Failure showcase
 - R9.1 Every failed question gets exactly one primary failure type:
@@ -88,6 +89,14 @@ Everything must run without a paid API key except answer generation and LLM-judg
 
 ### R10 CLI
 - `ingest <dir>` · `ask "<question>"` (prints answer, citations, and with `--explain` the retrieved chunks and scores) · `eval` · `report <results-file>`.
+- `ask` and `eval` accept `--provider` and `--model` to override the config.
+
+### R11 Model providers
+- R11.1 All model calls go through one `ChatModel` interface with two implementations: `anthropic` (Claude) and `ollama` (a local model). Nothing outside the provider modules imports a provider SDK.
+- R11.2 Switching provider or model is a config change or CLI flag, never a code change.
+- R11.3 Results record the provider, model, tokens, latency and cost (zero for local models) of every call.
+- R11.4 The LLM judge (R8.2) has its own provider and model setting, independent of the answer model. Reports state which judge was used, because a weaker judge makes faithfulness scores less trustworthy.
+- R11.5 A clear error explains what to do when the selected provider isn't available (no API key set, or Ollama not running or the model not pulled).
 
 ## 4. Non-functional requirements
 - N1 One-command setup: `uv sync`, then a documented quick start that works on a fresh clone.
@@ -106,6 +115,6 @@ Each milestone is one branch and one pull request, merged only when its acceptan
 | M2 | Embeddings, vector store, BM25, hybrid retrieval | `ask --explain` shows ranked chunks for all three modes |
 | M3 | Corpus and labelled evaluation set, retrieval metrics | `eval` prints recall@k / MRR / nDCG for each mode |
 | M4 | Reranking | `eval` shows a with/without reranking comparison |
-| M5 | Cited answer generation with abstention and citation checks | `ask` gives cited answers and abstains on unanswerable questions |
-| M6 | Answer metrics and failure classification | Every failed question has a failure type |
-| M7 | HTML failure report and README write-up | `report` builds the page; README shows results and one example per failure type |
+| M5 | Model providers (local and Claude), cited answer generation with abstention and citation checks | `ask` gives cited answers and abstains on unanswerable questions, with either provider |
+| M6 | Answer metrics, failure classification, model comparison | Every failed question has a failure type; `eval --compare` reports two configurations side by side |
+| M7 | HTML failure report and README write-up | `report` builds the page; README shows local-model and Claude results side by side and one example per failure type |
