@@ -3,13 +3,20 @@
 from pathlib import Path
 
 import pytest
+from fakes import FakeEmbedder
 from typer.testing import CliRunner
 
-from rag_eval_lab import __version__
+from rag_eval_lab import __version__, cli
 from rag_eval_lab.cli import app
 from rag_eval_lab.ingest import CHUNKS_FILENAME, load_chunks
 
 runner = CliRunner()
+
+
+@pytest.fixture(autouse=True)
+def fake_embedder(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The CLI never loads a real model in tests."""
+    monkeypatch.setattr(cli, "create_embedder", lambda settings: FakeEmbedder(settings.model))
 
 
 @pytest.fixture
@@ -83,7 +90,7 @@ def test_verbose_logs_stage_timings(docs_dir: Path, config_path: Path) -> None:
     )
 
     assert result.exit_code == 0, result.output
-    for stage in ("discover_files", "load_and_chunk", "save_index", "ingest"):
+    for stage in ("discover_files", "load_and_chunk", "embed_chunks", "save_index", "ingest"):
         assert f"stage={stage} duration_ms=" in result.stderr
 
 

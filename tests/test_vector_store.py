@@ -19,11 +19,15 @@ def unit(*values: float) -> np.ndarray:
     return vector / np.linalg.norm(vector)
 
 
+def make_store(model: str, chunk_ids: list[str], vectors: np.ndarray) -> NumpyVectorStore:
+    return NumpyVectorStore(model, chunk_ids, [f"hash-{id}" for id in chunk_ids], vectors)
+
+
 @pytest.fixture
 def store() -> NumpyVectorStore:
     """Three 2-D unit vectors at 0°, 45° and 90°."""
     vectors = np.stack([unit(1, 0), unit(1, 1), unit(0, 1)])
-    return NumpyVectorStore("fake-model", ["a.md#0", "a.md#1", "b.md#0"], vectors)
+    return make_store("fake-model", ["a.md#0", "a.md#1", "b.md#0"], vectors)
 
 
 def test_search_returns_top_k_by_cosine_similarity(store: NumpyVectorStore) -> None:
@@ -42,7 +46,7 @@ def test_k_larger_than_index_returns_everything(store: NumpyVectorStore) -> None
 def test_ties_are_broken_by_chunk_id() -> None:
     """Equal scores must come back in the same order every time."""
     vectors = np.stack([unit(1, 0), unit(1, 0), unit(1, 0)])
-    store = NumpyVectorStore("m", ["c#0", "a#0", "b#0"], vectors)
+    store = make_store("m", ["c#0", "a#0", "b#0"], vectors)
 
     assert [r.chunk_id for r in store.search(unit(1, 0), k=3)] == ["a#0", "b#0", "c#0"]
 
@@ -95,6 +99,14 @@ def test_pickled_arrays_are_never_loaded(store: NumpyVectorStore, tmp_path: Path
 
 
 def test_empty_store_searches_to_nothing() -> None:
-    store = NumpyVectorStore("m", [], np.zeros((0, 4), dtype=np.float32))
+    store = make_store("m", [], np.zeros((0, 4), dtype=np.float32))
 
     assert store.search(unit(1, 0, 0, 0), k=5) == []
+
+
+def test_vectors_can_be_looked_up_by_text_hash(store: NumpyVectorStore) -> None:
+    """Ingest reuses a stored vector whenever the same text is embedded again."""
+    by_hash = store.vectors_by_text_hash()
+
+    assert set(by_hash) == {"hash-a.md#0", "hash-a.md#1", "hash-b.md#0"}
+    assert np.allclose(by_hash["hash-b.md#0"], unit(0, 1))

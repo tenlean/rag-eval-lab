@@ -21,3 +21,8 @@ model = "BAAI/bge-small-en-v1.5"
 batch_size = 32
 # BGE models expect this instruction in front of queries (not documents).
 query_instruction = "Represent this sentence for searching relevant passages: "
+
+[indexing]
+# Put each chunk's heading path (e.g. "Guide > Installing") in front of its
+# text before embedding and keyword indexing, so a chunk carries its topic.
+include_heading_path = true

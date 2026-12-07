@@ -7,6 +7,7 @@ import typer
 
 from rag_eval_lab import __version__
 from rag_eval_lab.config import DEFAULT_CONFIG_PATH, ConfigError, Settings, load_settings
+from rag_eval_lab.embedding import EmbeddingError, create_embedder
 from rag_eval_lab.ingest import IngestError, ingest_directory
 from rag_eval_lab.log import configure_logging, timed
 
@@ -58,7 +59,7 @@ def ingest(
     ] = None,
     verbose: VerboseOption = False,
 ) -> None:
-    """Load, chunk and save documents. Files that haven't changed since the last run are skipped."""
+    """Load, chunk, embed and save documents. Unchanged files and chunks are skipped."""
     configure_logging(verbose)
     settings = _load_settings_or_exit(
         config,
@@ -69,8 +70,10 @@ def ingest(
     )
     try:
         with timed("ingest"):
-            report = ingest_directory(source_dir, settings)
-    except IngestError as error:
+            report = ingest_directory(
+                source_dir, settings, lambda: create_embedder(settings.embedding)
+            )
+    except (IngestError, EmbeddingError) as error:
         _exit_with_error(str(error))
 
     typer.echo(f"Ingested {source_dir} into {settings.paths.index_dir}")
@@ -81,6 +84,7 @@ def ingest(
         ("removed", len(report.removed)),
         ("failed", len(report.failed)),
         ("chunks", report.chunk_count),
+        ("embedded", report.embedded_count),
     ):
         typer.echo(f"  {label:<10} {count}")
     if report.failed:

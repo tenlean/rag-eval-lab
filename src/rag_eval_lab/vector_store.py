@@ -8,7 +8,8 @@ never blurred by an approximate index. See docs/decisions/003-vector-store.md.
 On disk it is two files in the index directory:
 
 - `vectors.npy`: the float32 matrix.
-- `vectors.json`: the embedding model, the dimension and the chunk ID for each row.
+- `vectors.json`: the embedding model, the dimension, and for each row its chunk
+  ID and a hash of the exact text that was embedded.
 """
 
 import io
@@ -51,18 +52,27 @@ class VectorIndexInfo(BaseModel):
     model: str
     dimension: int
     chunk_ids: list[str]
+    text_hashes: list[str]
+    """SHA-256 of the exact text embedded for each row, so ingest can reuse vectors."""
 
 
 class NumpyVectorStore:
     """Exact cosine-similarity search over an in-memory matrix of unit vectors."""
 
-    def __init__(self, model: str, chunk_ids: list[str], vectors: Vectors) -> None:
+    def __init__(
+        self, model: str, chunk_ids: list[str], text_hashes: list[str], vectors: Vectors
+    ) -> None:
+        if len(text_hashes) != len(chunk_ids):
+            raise VectorIndexError(f"Expected {len(chunk_ids)} text hashes, got {len(text_hashes)}")
         if vectors.ndim != 2 or vectors.shape[0] != len(chunk_ids):
             raise VectorIndexError(
                 f"Expected {len(chunk_ids)} vectors, got an array of shape {vectors.shape}"
             )
         self._info = VectorIndexInfo(
-            model=model, dimension=int(vectors.shape[1]), chunk_ids=chunk_ids
+            model=model,
+            dimension=int(vectors.shape[1]),
+            chunk_ids=chunk_ids,
+            text_hashes=text_hashes,
         )
         self._vectors = vectors
 
@@ -78,9 +88,15 @@ class NumpyVectorStore:
     def chunk_ids(self) -> list[str]:
         return list(self._info.chunk_ids)
 
-    def vectors_by_chunk_id(self) -> dict[str, Vector]:
-        """Each chunk's stored vector, so unchanged chunks can skip re-embedding."""
-        return {chunk_id: self._vectors[row] for row, chunk_id in enumerate(self._info.chunk_ids)}
+    def vectors_by_text_hash(self) -> dict[str, Vector]:
+        """Stored vectors keyed by the hash of the text they were made from.
+
+        A vector depends only on the model and the exact text, so any chunk whose
+        text hash appears here can reuse the vector instead of being embedded again.
+        """
+        return {
+            text_hash: self._vectors[row] for row, text_hash in enumerate(self._info.text_hashes)
+        }
 
     def require_model(self, model: str) -> None:
         """Refuse to use vectors made by a different model (R3.2)."""
@@ -130,7 +146,12 @@ class NumpyVectorStore:
                 f"The vector index in {index_dir} is damaged ({error}). Run `rag ingest` again."
             ) from error
         try:
-            store = cls(info.model, info.chunk_ids, vectors.astype(np.float32, copy=False))
+            store = cls(
+                info.model,
+                info.chunk_ids,
+                info.text_hashes,
+                vectors.astype(np.float32, copy=False),
+            )
         except VectorIndexError as error:
             raise VectorIndexError(
                 f"The vector index in {index_dir} is damaged ({error}). Run `rag ingest` again."

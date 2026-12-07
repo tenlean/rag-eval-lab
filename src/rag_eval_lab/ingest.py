@@ -1,13 +1,18 @@
-"""Ingest a directory: load, chunk and save every supported file (R1.1 to R1.3).
+"""Ingest a directory: load, chunk, embed and save every supported file (R1, R3.1).
 
-The index directory holds two files:
+The index directory holds:
 
 - `chunks.jsonl`: every chunk, one JSON object per line, sorted by source and index.
+- `vectors.npy` and `vectors.json`: one vector per chunk, in the same order
+  (see vector_store.py).
 - `manifest.json`: the chunking settings used, and each file's content hash.
 
 On a re-run, a file whose content hash matches the manifest keeps its existing
 chunks without being parsed again. If the chunking settings changed, every file
 is re-chunked, because chunk boundaries and IDs depend on them.
+
+Vectors are reused separately, by the hash of the text embedded (see
+indexing.py), so only new or changed chunks are embedded.
 
 The index always mirrors one directory: files missing from the latest run have
 their chunks removed.
@@ -15,16 +20,20 @@ their chunks removed.
 
 import hashlib
 import logging
+from collections.abc import Callable
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
 
 from rag_eval_lab.chunking import chunk_document
 from rag_eval_lab.config import ChunkingSettings, Settings
+from rag_eval_lab.embedding import Embedder
 from rag_eval_lab.files import write_atomically
+from rag_eval_lab.indexing import build_vector_index
 from rag_eval_lab.loaders import SUPPORTED_SUFFIXES, DocumentLoadError, load_document
 from rag_eval_lab.log import timed
 from rag_eval_lab.models import Chunk
+from rag_eval_lab.vector_store import NumpyVectorStore, VectorIndexError
 
 CHUNKS_FILENAME = "chunks.jsonl"
 MANIFEST_FILENAME = "manifest.json"
@@ -62,10 +71,18 @@ class IngestReport(BaseModel):
     failed: dict[str, str] = {}
     """Source path mapped to the error message."""
     chunk_count: int = 0
+    embedded_count: int = 0
+    """Chunks embedded in this run; the rest reused their stored vectors."""
 
 
-def ingest_directory(source_dir: Path, settings: Settings) -> IngestReport:
-    """Bring the index in `settings.paths.index_dir` up to date with `source_dir`."""
+def ingest_directory(
+    source_dir: Path, settings: Settings, get_embedder: Callable[[], Embedder]
+) -> IngestReport:
+    """Bring the index in `settings.paths.index_dir` up to date with `source_dir`.
+
+    `get_embedder` is only called if some chunk needs embedding, because loading
+    a model takes seconds.
+    """
     if not source_dir.is_dir():
         raise IngestError(f"Not a directory: {source_dir}")
     index_dir = settings.paths.index_dir
@@ -100,8 +117,17 @@ def ingest_directory(source_dir: Path, settings: Settings) -> IngestReport:
 
     report.removed = sorted(set(previous_manifest) - set(entries) - set(report.failed))
     report.chunk_count = len(chunks)
+    chunks.sort(key=lambda chunk: (chunk.source, chunk.index))
+    with timed("embed_chunks"):
+        vector_store, report.embedded_count = build_vector_index(
+            chunks,
+            settings.indexing,
+            settings.embedding.model,
+            get_embedder,
+            _load_previous_vectors(index_dir),
+        )
     with timed("save_index"):
-        _save(index_dir, Manifest(chunking=settings.chunking, files=entries), chunks)
+        _save(index_dir, Manifest(chunking=settings.chunking, files=entries), chunks, vector_store)
     return report
 
 
@@ -162,10 +188,27 @@ def _can_reuse(
     )
 
 
-def _save(index_dir: Path, manifest: Manifest, chunks: list[Chunk]) -> None:
+def _load_previous_vectors(index_dir: Path) -> NumpyVectorStore | None:
+    """The previous run's vectors, or None if there are none or they can't be read."""
+    try:
+        return NumpyVectorStore.load(index_dir)
+    except VectorIndexError as error:
+        logger.debug("No reusable vectors: %s", error)
+        return None
+
+
+def _save(
+    index_dir: Path, manifest: Manifest, chunks: list[Chunk], vector_store: NumpyVectorStore
+) -> None:
+    """Write chunks, then vectors, then the manifest.
+
+    Each file is written atomically, and each is checked on the next run (file
+    hashes and chunk counts in the manifest, text hashes in vectors.json), so a
+    crash between two writes is repaired by the next ingest.
+    """
     index_dir.mkdir(parents=True, exist_ok=True)
-    ordered = sorted(chunks, key=lambda chunk: (chunk.source, chunk.index))
     write_atomically(
-        index_dir / CHUNKS_FILENAME, "".join(chunk.model_dump_json() + "\n" for chunk in ordered)
+        index_dir / CHUNKS_FILENAME, "".join(chunk.model_dump_json() + "\n" for chunk in chunks)
     )
+    vector_store.save(index_dir)
     write_atomically(index_dir / MANIFEST_FILENAME, manifest.model_dump_json(indent=2) + "\n")

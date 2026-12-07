@@ -61,6 +61,15 @@ class EmbeddingSettings(BaseModel):
     BGE, are trained to expect one."""
 
 
+class IndexingSettings(BaseModel):
+    """What text is indexed for each chunk, for both vector and keyword search."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    include_heading_path: bool = True
+    """Put the chunk's heading path in front of its text before indexing."""
+
+
 class Settings(BaseModel):
     """All settings for a run."""
 
@@ -69,6 +78,7 @@ class Settings(BaseModel):
     paths: PathSettings = PathSettings()
     chunking: ChunkingSettings = ChunkingSettings()
     embedding: EmbeddingSettings
+    indexing: IndexingSettings = IndexingSettings()
 
 
 def load_settings(
