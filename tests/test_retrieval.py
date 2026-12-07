@@ -6,10 +6,11 @@ import pytest
 from fakes import FakeEmbedder
 from helpers import make_settings, run_ingest
 
-from rag_eval_lab.config import Settings
+from rag_eval_lab.config import RetrievalSettings, Settings
 from rag_eval_lab.embedding import Embedder
 from rag_eval_lab.ingest import CHUNKS_FILENAME
-from rag_eval_lab.retrieval import RetrievalError, SearchIndex
+from rag_eval_lab.models import ScoredChunkId
+from rag_eval_lab.retrieval import RetrievalError, SearchIndex, reciprocal_rank_fusion
 from rag_eval_lab.vector_store import VectorIndexError
 
 
@@ -109,3 +110,69 @@ def test_bm25_indexes_heading_paths(settings: Settings) -> None:
     result = load_index(settings).retrieve("Advanced", "bm25", k=1)
 
     assert result.hits[0].chunk.heading_path[-1] == "Advanced"
+
+
+def test_rrf_matches_hand_computed_scores() -> None:
+    """R4.3: score = sum of 1 / (rrf_k + rank) over the rankings a chunk appears in.
+
+    vector: a, b, c    bm25: c, a, d    rrf_k = 60
+    a = 1/61 + 1/62 = 0.032522    c = 1/63 + 1/61 = 0.032266
+    b = 1/62        = 0.016129    d = 1/63        = 0.015873
+    """
+    fused = reciprocal_rank_fusion(
+        {
+            "vector": [ScoredChunkId("a", 0.9), ScoredChunkId("b", 0.8), ScoredChunkId("c", 0.7)],
+            "bm25": [ScoredChunkId("c", 12.0), ScoredChunkId("a", 7.0), ScoredChunkId("d", 1.0)],
+        },
+        rrf_k=60,
+    )
+
+    assert [f.chunk_id for f in fused] == ["a", "c", "b", "d"]
+    assert fused[0].score == pytest.approx(1 / 61 + 1 / 62)
+    assert fused[1].score == pytest.approx(1 / 63 + 1 / 61)
+    assert fused[0].ranks == {"vector": 1, "bm25": 2}
+    assert fused[3].ranks == {"bm25": 3}
+
+
+def test_rrf_ignores_raw_scores() -> None:
+    """Only ranks matter: a huge BM25 score doesn't outweigh being first in both lists."""
+    fused = reciprocal_rank_fusion(
+        {
+            "vector": [ScoredChunkId("both", 0.5), ScoredChunkId("bm25-only", 0.1)],
+            "bm25": [ScoredChunkId("both", 1.0), ScoredChunkId("vector-only", 999.0)],
+        },
+        rrf_k=60,
+    )
+
+    assert fused[0].chunk_id == "both"
+
+
+def test_rrf_ties_are_broken_by_chunk_id() -> None:
+    fused = reciprocal_rank_fusion(
+        {"vector": [ScoredChunkId("b", 1.0)], "bm25": [ScoredChunkId("a", 1.0)]}, rrf_k=60
+    )
+
+    assert [f.chunk_id for f in fused] == ["a", "b"]
+
+
+def test_hybrid_search_records_each_retrievers_rank(settings: Settings) -> None:
+    """R4.3: hybrid hits say where each retriever ranked them, for --explain."""
+    result = load_index(settings).retrieve("delete a widget, cannot be undone", "hybrid", k=3)
+
+    assert result.mode == "hybrid"
+    assert [hit.rank for hit in result.hits] == [1, 2, 3]
+    top = result.hits[0]
+    assert top.chunk.heading_path == ("Widget API", "delete")
+    assert set(top.component_ranks) == {"vector", "bm25"}
+    assert top.score == pytest.approx(sum(1 / (60 + r) for r in top.component_ranks.values()))
+
+
+def test_single_mode_hits_have_no_component_ranks(settings: Settings) -> None:
+    hit = load_index(settings).retrieve("widget", "vector", k=1).hits[0]
+
+    assert hit.component_ranks == {}
+
+
+def test_hybrid_candidates_must_cover_k() -> None:
+    with pytest.raises(ValueError, match="hybrid_candidates"):
+        RetrievalSettings(k=10, hybrid_candidates=5)

@@ -28,11 +28,16 @@ query_instruction = "Represent this sentence for searching relevant passages: "
 include_heading_path = true
 
 [retrieval]
-# How chunks are found: "vector" (semantic similarity) or "bm25" (keywords).
-mode = "vector"
+# How chunks are found: "vector" (semantic similarity), "bm25" (keywords) or
+# "hybrid" (both, merged with reciprocal rank fusion).
+mode = "hybrid"
 # How many chunks to return.
 k = 5
 # BM25 parameters (Lucene's defaults). k1: how quickly repeated words stop
 # adding to the score. b: how strongly long chunks are penalized (0 to 1).
 bm25_k1 = 1.2
 bm25_b = 0.75
+# Hybrid mode: each retriever's top results are merged with reciprocal rank
+# fusion, score = sum of 1 / (rrf_k + rank). 60 is the value from the RRF paper.
+hybrid_candidates = 50
+rrf_k = 60

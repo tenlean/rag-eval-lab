@@ -70,7 +70,8 @@ class IndexingSettings(BaseModel):
     """Put the chunk's heading path in front of its text before indexing."""
 
 
-RetrievalMode = Literal["vector", "bm25"]
+SingleRetrievalMode = Literal["vector", "bm25"]
+RetrievalMode = Literal["vector", "bm25", "hybrid"]
 
 
 class RetrievalSettings(BaseModel):
@@ -85,6 +86,18 @@ class RetrievalSettings(BaseModel):
     """How quickly repeated words stop adding to a BM25 score."""
     bm25_b: float = Field(default=0.75, ge=0, le=1)
     """How strongly BM25 penalizes long chunks (0 = not at all, 1 = fully)."""
+    hybrid_candidates: int = Field(default=50, gt=0)
+    """In hybrid mode, how many results each retriever contributes before fusion."""
+    rrf_k: int = Field(default=60, gt=0)
+    """Reciprocal rank fusion constant: higher values flatten the gap between ranks."""
+
+    @model_validator(mode="after")
+    def enough_hybrid_candidates(self) -> Self:
+        if self.hybrid_candidates < self.k:
+            raise ValueError(
+                f"hybrid_candidates ({self.hybrid_candidates}) must be at least k ({self.k})"
+            )
+        return self
 
 
 class Settings(BaseModel):
