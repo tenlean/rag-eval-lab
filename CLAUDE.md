@@ -9,6 +9,18 @@ This is a portfolio project. The owner must be able to explain every part of it 
 - Every pull request description explains **what** was built, **why** it was done that way, and the **alternatives considered**, in plain language.
 - Record significant design choices (a library, an algorithm, a data format) as a short note in `docs/decisions/NNN-title.md`: context, decision, alternatives, consequences.
 
+## Study notes (private)
+
+At the end of every milestone, before opening its pull request, write a study page for the owner at `study/m<N>-<short-name>.md` and add a link to it in `study/README.md` (create it if missing). `study/` is git-ignored: never commit it, and never mention it in commits or pull requests.
+
+Each page covers:
+- **What was built**, in plain language
+- **Key concepts** needed to understand it
+- **Design decisions**: what was chosen, the alternatives, and the trade-offs
+- **Interview questions**: 8–10 questions an interviewer might ask about this milestone, each with a strong answer
+- **Whiteboard**: what to be able to sketch or walk through from memory
+- **Weak spots**: current limitations and what you'd improve next
+
 ## Commands
 
 - Setup: `uv sync` (install uv first if missing: https://docs.astral.sh/uv/)

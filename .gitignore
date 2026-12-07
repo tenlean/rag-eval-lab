@@ -24,3 +24,6 @@ models/
 index/
 runs/
 reports/
+
+# Private study notes
+study/
