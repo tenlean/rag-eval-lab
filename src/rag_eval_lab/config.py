@@ -70,6 +70,19 @@ class IndexingSettings(BaseModel):
     """Put the chunk's heading path in front of its text before indexing."""
 
 
+RetrievalMode = Literal["vector"]
+
+
+class RetrievalSettings(BaseModel):
+    """How chunks are found for a question (R4.4)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    mode: RetrievalMode = "vector"
+    k: int = Field(default=5, gt=0)
+    """How many chunks to return."""
+
+
 class Settings(BaseModel):
     """All settings for a run."""
 
@@ -79,6 +92,7 @@ class Settings(BaseModel):
     chunking: ChunkingSettings = ChunkingSettings()
     embedding: EmbeddingSettings
     indexing: IndexingSettings = IndexingSettings()
+    retrieval: RetrievalSettings = RetrievalSettings()
 
 
 def load_settings(

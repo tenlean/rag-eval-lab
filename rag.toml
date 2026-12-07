@@ -26,3 +26,9 @@ query_instruction = "Represent this sentence for searching relevant passages: "
 # Put each chunk's heading path (e.g. "Guide > Installing") in front of its
 # text before embedding and keyword indexing, so a chunk carries its topic.
 include_heading_path = true
+
+[retrieval]
+# How chunks are found: "vector" (semantic similarity).
+mode = "vector"
+# How many chunks to return.
+k = 5

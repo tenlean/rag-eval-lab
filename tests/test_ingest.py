@@ -4,21 +4,15 @@ from pathlib import Path
 
 import pytest
 from fakes import FakeEmbedder
+from helpers import make_settings, run_ingest
 
 from rag_eval_lab import ingest
-from rag_eval_lab.config import (
-    ChunkingSettings,
-    EmbeddingSettings,
-    IndexingSettings,
-    PathSettings,
-    Settings,
-)
+from rag_eval_lab.config import Settings
 from rag_eval_lab.indexing import indexed_text
 from rag_eval_lab.ingest import (
     CHUNKS_FILENAME,
     MANIFEST_FILENAME,
     IngestError,
-    IngestReport,
     discover_files,
     ingest_directory,
     load_chunks,
@@ -27,28 +21,6 @@ from rag_eval_lab.models import Document
 from rag_eval_lab.vector_store import VECTORS_FILENAME, NumpyVectorStore
 
 ALL_SOURCES = ["guide.md", "manual.pdf", "notes.txt", "reference/api.html"]
-
-
-def make_settings(
-    index_dir: Path,
-    chunk_size: int = 1000,
-    chunk_overlap: int = 150,
-    model: str = "fake-model",
-    include_heading_path: bool = True,
-) -> Settings:
-    return Settings(
-        paths=PathSettings(index_dir=index_dir),
-        chunking=ChunkingSettings(chunk_size=chunk_size, chunk_overlap=chunk_overlap),
-        embedding=EmbeddingSettings(model=model),
-        indexing=IndexingSettings(include_heading_path=include_heading_path),
-    )
-
-
-def run_ingest(
-    source_dir: Path, settings: Settings, embedder: FakeEmbedder | None = None
-) -> IngestReport:
-    embedder = embedder or FakeEmbedder(model_name=settings.embedding.model)
-    return ingest_directory(source_dir, settings, lambda: embedder)
 
 
 @pytest.fixture
