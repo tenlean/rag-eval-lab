@@ -1,10 +1,10 @@
-"""Tests for the command-line interface (R10, N5)."""
+"""Tests for the command-line interface (R4.4, R10, N5)."""
 
 from pathlib import Path
 
 import pytest
 from fakes import FakeEmbedder
-from typer.testing import CliRunner
+from typer.testing import CliRunner, Result
 
 from rag_eval_lab import __version__, cli
 from rag_eval_lab.cli import app
@@ -124,3 +124,85 @@ def test_invalid_config_exits_with_error(docs_dir: Path, tmp_path: Path) -> None
 
     assert result.exit_code == 1
     assert "Config file not found" in result.stderr
+
+
+@pytest.fixture
+def ingested(docs_dir: Path, config_path: Path) -> Path:
+    """The config path, after ingesting the fixture documents with it."""
+    result = runner.invoke(app, ["ingest", str(docs_dir), "--config", str(config_path)])
+    assert result.exit_code == 0, result.output
+    return config_path
+
+
+def ask(config_path: Path, *args: str) -> Result:
+    return runner.invoke(app, ["ask", *args, "--config", str(config_path)])
+
+
+@pytest.mark.parametrize("mode", ["vector", "bm25", "hybrid"])
+def test_ask_explain_shows_ranked_chunks_for_every_mode(ingested: Path, mode: str) -> None:
+    """M2 acceptance check (R4.1-R4.4): `ask --explain` shows ranked chunks with
+    scores in each retrieval mode."""
+    result = ask(ingested, "delete a widget", "--mode", mode, "-k", "3", "--explain")
+
+    assert result.exit_code == 0, result.output
+    assert f"({mode})" in result.stdout
+    assert "1. [reference/api.html#" in result.stdout
+    assert "score=" in result.stdout
+    assert "   > " in result.stdout  # full chunk text
+    assert "\n4. [" not in result.stdout
+
+
+def test_hybrid_explain_shows_each_retrievers_rank(ingested: Path) -> None:
+    """R4.3: the fused ranking is explained by the rank each retriever gave."""
+    result = ask(ingested, "delete a widget", "--mode", "hybrid", "--explain")
+
+    assert "vector #" in result.stdout
+    assert "bm25 #" in result.stdout
+
+
+def test_ask_without_explain_shows_snippets_not_scores(ingested: Path) -> None:
+    result = ask(ingested, "delete a widget", "-k", "2")
+
+    assert result.exit_code == 0, result.output
+    assert "score=" not in result.stdout
+    assert "Deletes a widget." in result.stdout
+
+
+def test_mode_and_k_come_from_config_unless_overridden(ingested: Path) -> None:
+    """R4.4: mode and k come from rag.toml, and CLI flags override them."""
+    from_config = ask(ingested, "widget")
+    overridden = ask(ingested, "widget", "--mode", "bm25", "-k", "2")
+
+    assert "(vector)" in from_config.stdout
+    assert from_config.stdout.count("\n1. [") == 1
+    assert "\n5. [" in from_config.stdout  # retrieval.k defaults to 5
+    assert "(bm25)" in overridden.stdout
+    assert "\n2. [" in overridden.stdout
+    assert "\n3. [" not in overridden.stdout
+
+
+def test_bm25_with_no_matching_words_says_so(ingested: Path) -> None:
+    result = ask(ingested, "zebra", "--mode", "bm25")
+
+    assert result.exit_code == 0, result.output
+    assert "No matching chunks." in result.stdout
+
+
+def test_ask_before_ingest_explains_what_to_do(config_path: Path) -> None:
+    result = ask(config_path, "anything")
+
+    assert result.exit_code == 1
+    assert "Run `rag ingest <dir>` first" in result.stderr
+
+
+def test_unknown_mode_is_rejected(ingested: Path) -> None:
+    result = ask(ingested, "widget", "--mode", "fuzzy")
+
+    assert result.exit_code != 0
+
+
+def test_k_above_hybrid_candidates_is_a_config_error(ingested: Path) -> None:
+    result = ask(ingested, "widget", "-k", "500")
+
+    assert result.exit_code == 1
+    assert "hybrid_candidates" in result.stderr
