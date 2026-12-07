@@ -15,13 +15,13 @@ their chunks removed.
 
 import hashlib
 import logging
-import os
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
 
 from rag_eval_lab.chunking import chunk_document
 from rag_eval_lab.config import ChunkingSettings, Settings
+from rag_eval_lab.files import write_atomically
 from rag_eval_lab.loaders import SUPPORTED_SUFFIXES, DocumentLoadError, load_document
 from rag_eval_lab.log import timed
 from rag_eval_lab.models import Chunk
@@ -165,14 +165,7 @@ def _can_reuse(
 def _save(index_dir: Path, manifest: Manifest, chunks: list[Chunk]) -> None:
     index_dir.mkdir(parents=True, exist_ok=True)
     ordered = sorted(chunks, key=lambda chunk: (chunk.source, chunk.index))
-    _write_atomically(
+    write_atomically(
         index_dir / CHUNKS_FILENAME, "".join(chunk.model_dump_json() + "\n" for chunk in ordered)
     )
-    _write_atomically(index_dir / MANIFEST_FILENAME, manifest.model_dump_json(indent=2) + "\n")
-
-
-def _write_atomically(path: Path, text: str) -> None:
-    """Write to a temporary file, then rename it, so a crash never leaves a half-written file."""
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(text, encoding="utf-8")
-    os.replace(temporary, path)
+    write_atomically(index_dir / MANIFEST_FILENAME, manifest.model_dump_json(indent=2) + "\n")
