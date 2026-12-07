@@ -8,7 +8,8 @@ A retrieval-augmented generation (RAG) system that answers questions over docume
 
 - **Retrieve** with vector search, BM25 keyword search, or a hybrid of both
 - **Rerank** candidates with a cross-encoder, and measure whether it helps
-- **Answer** with Claude using only the retrieved text, citing sources, and saying "not found" instead of guessing
+- **Answer** using only the retrieved text, citing sources, and saying "not found" instead of guessing
+- **Run for free** on a local model, or with Claude, and compare the two on the same tests
 - **Evaluate** against a hand-labelled question set: recall@k, MRR, nDCG, faithfulness, abstention accuracy
 - **Show failures**: every wrong answer is classified (retrieval miss, ranking miss, unsupported claim, invalid citation, false answer, false abstain) in an HTML report
 
