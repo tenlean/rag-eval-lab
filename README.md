@@ -13,6 +13,27 @@ A retrieval-augmented generation (RAG) system that answers questions over docume
 - **Evaluate** against a hand-labelled question set: recall@k, MRR, nDCG, faithfulness, abstention accuracy
 - **Show failures**: every wrong answer is classified (retrieval miss, ranking miss, unsupported claim, invalid citation, false answer, false abstain) in an HTML report
 
+## Quick start
+
+Requires [uv](https://docs.astral.sh/uv/), which installs the right Python version for you.
+
+```bash
+uv sync                               # install dependencies
+uv run rag ingest tests/fixtures/docs # load and chunk the sample documents
+uv run rag ingest tests/fixtures/docs # run again: every file is skipped as unchanged
+```
+
+Chunks are written to `index/chunks.jsonl`, one JSON object per line, with a stable ID such as `guide.md#1`, the source file, heading path and character offsets. Settings live in [`rag.toml`](rag.toml), and every setting can be overridden by a flag (see `uv run rag ingest --help`). Add `--verbose` to see how long each stage takes.
+
+## Development
+
+```bash
+uv run pytest                                                     # tests
+uv run ruff check . && uv run ruff format --check . && uv run mypy src  # lint and types
+```
+
+Design decisions are recorded in [`docs/decisions/`](docs/decisions/).
+
 ## License
 
 [MIT](LICENSE)

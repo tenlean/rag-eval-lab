@@ -1,0 +1,6 @@
+Release notes for widget 2.0.
+
+The default timeout is now 30 seconds,
+up from 10 seconds.
+
+Deprecated options were removed.
