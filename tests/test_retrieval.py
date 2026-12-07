@@ -86,3 +86,26 @@ def test_chunks_and_vectors_out_of_sync_is_an_error(settings: Settings) -> None:
 def test_missing_index_is_an_error(tmp_path: Path) -> None:
     with pytest.raises(RetrievalError, match="Run `rag ingest <dir>` first"):
         load_index(make_settings(tmp_path / "empty"))
+
+
+def test_bm25_search_finds_exact_keywords(settings: Settings) -> None:
+    """R4.2: keyword search ranks the chunk containing a rare exact term first."""
+    result = load_index(settings).retrieve("WIDGET_HOME", "bm25", k=3)
+
+    assert result.mode == "bm25"
+    assert result.hits[0].chunk.heading_path == ("Widget guide", "Configuring")
+    assert result.hits[0].score > 0
+
+
+def test_bm25_search_does_not_load_the_embedding_model(settings: Settings) -> None:
+    def must_not_load() -> Embedder:
+        pytest.fail("BM25 search must not load the embedding model")
+
+    SearchIndex.load(settings, must_not_load).retrieve("widget", "bm25", k=3)
+
+
+def test_bm25_indexes_heading_paths(settings: Settings) -> None:
+    """With include_heading_path, a heading word finds chunks under that heading."""
+    result = load_index(settings).retrieve("Advanced", "bm25", k=1)
+
+    assert result.hits[0].chunk.heading_path[-1] == "Advanced"

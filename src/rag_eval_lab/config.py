@@ -70,7 +70,7 @@ class IndexingSettings(BaseModel):
     """Put the chunk's heading path in front of its text before indexing."""
 
 
-RetrievalMode = Literal["vector"]
+RetrievalMode = Literal["vector", "bm25"]
 
 
 class RetrievalSettings(BaseModel):
@@ -81,6 +81,10 @@ class RetrievalSettings(BaseModel):
     mode: RetrievalMode = "vector"
     k: int = Field(default=5, gt=0)
     """How many chunks to return."""
+    bm25_k1: float = Field(default=1.2, ge=0)
+    """How quickly repeated words stop adding to a BM25 score."""
+    bm25_b: float = Field(default=0.75, ge=0, le=1)
+    """How strongly BM25 penalizes long chunks (0 = not at all, 1 = fully)."""
 
 
 class Settings(BaseModel):

@@ -28,7 +28,11 @@ query_instruction = "Represent this sentence for searching relevant passages: "
 include_heading_path = true
 
 [retrieval]
-# How chunks are found: "vector" (semantic similarity).
+# How chunks are found: "vector" (semantic similarity) or "bm25" (keywords).
 mode = "vector"
 # How many chunks to return.
 k = 5
+# BM25 parameters (Lucene's defaults). k1: how quickly repeated words stop
+# adding to the score. b: how strongly long chunks are penalized (0 to 1).
+bm25_k1 = 1.2
+bm25_b = 0.75

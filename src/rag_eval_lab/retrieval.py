@@ -11,8 +11,10 @@ from typing import Protocol
 
 from pydantic import BaseModel, ConfigDict
 
+from rag_eval_lab.bm25 import BM25Index
 from rag_eval_lab.config import RetrievalMode, Settings
 from rag_eval_lab.embedding import Embedder
+from rag_eval_lab.indexing import indexed_text
 from rag_eval_lab.ingest import CHUNKS_FILENAME, load_chunks
 from rag_eval_lab.models import Chunk, ScoredChunkId
 from rag_eval_lab.vector_store import NumpyVectorStore, VectorStore
@@ -36,7 +38,8 @@ class Hit(BaseModel):
     rank: int
     """1 for the best match."""
     score: float
-    """Cosine similarity for vector search. Only comparable within one mode."""
+    """Cosine similarity for vector search, BM25 score for keyword search.
+    Only comparable within one mode."""
     chunk: Chunk
 
 
@@ -83,7 +86,12 @@ class SearchIndex:
             raise RetrievalError(
                 f"The vectors in {index_dir} don't match its chunks. Run `rag ingest` again."
             )
-        return cls(chunks, {"vector": VectorRetriever(store, get_embedder)})
+        keyword_index = BM25Index(
+            [(chunk.id, indexed_text(chunk, settings.indexing)) for chunk in chunks],
+            k1=settings.retrieval.bm25_k1,
+            b=settings.retrieval.bm25_b,
+        )
+        return cls(chunks, {"vector": VectorRetriever(store, get_embedder), "bm25": keyword_index})
 
     def retrieve(self, query: str, mode: RetrievalMode, k: int) -> RetrievalResult:
         scored = self._retrievers[mode].search(query, k)
