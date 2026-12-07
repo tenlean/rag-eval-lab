@@ -20,8 +20,9 @@ INSTRUCTION = "Represent this sentence for searching relevant passages: "
 class StubModel:
     """Stands in for sentence_transformers.SentenceTransformer and records each call."""
 
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, local_files_only: bool = False) -> None:
         self.name = name
+        self.local_files_only = local_files_only
         self.calls: list[tuple[list[str], dict[str, Any]]] = []
 
     def get_embedding_dimension(self) -> int:
@@ -39,8 +40,8 @@ def stub_model(monkeypatch: pytest.MonkeyPatch) -> list[StubModel]:
 
     created: list[StubModel] = []
 
-    def make_model(name: str) -> StubModel:
-        model = StubModel(name)
+    def make_model(name: str, local_files_only: bool = False) -> StubModel:
+        model = StubModel(name, local_files_only)
         created.append(model)
         return model
 
@@ -100,13 +101,40 @@ def test_empty_document_list_does_not_call_the_model(stub_model: list[StubModel]
 def test_unloadable_model_gives_clear_error(monkeypatch: pytest.MonkeyPatch) -> None:
     import sentence_transformers
 
-    def fail(name: str) -> None:
+    def fail(name: str, local_files_only: bool = False) -> None:
         raise OSError("not found on the Hub")
 
     monkeypatch.setattr(sentence_transformers, "SentenceTransformer", fail)
 
     with pytest.raises(EmbeddingError, match="Could not load embedding model 'some/model'"):
         SentenceTransformerEmbedder(make_settings())
+
+
+def test_cached_model_is_loaded_without_contacting_the_hub(
+    stub_model: list[StubModel],
+) -> None:
+    """Once downloaded, the model loads from the local cache: no network needed."""
+    SentenceTransformerEmbedder(make_settings())
+
+    assert [model.local_files_only for model in stub_model] == [True]
+
+
+def test_model_missing_from_cache_is_downloaded(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sentence_transformers
+
+    attempts: list[bool] = []
+
+    def cache_miss_then_download(name: str, local_files_only: bool = False) -> StubModel:
+        attempts.append(local_files_only)
+        if local_files_only:
+            raise OSError("not in the local cache")
+        return StubModel(name)
+
+    monkeypatch.setattr(sentence_transformers, "SentenceTransformer", cache_miss_then_download)
+
+    SentenceTransformerEmbedder(make_settings())
+
+    assert attempts == [True, False]
 
 
 def test_factory_builds_the_configured_backend(stub_model: list[StubModel]) -> None:

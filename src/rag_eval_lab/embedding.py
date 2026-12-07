@@ -5,12 +5,15 @@ embedding model can be swapped in later without touching indexing or retrieval.
 """
 
 from collections.abc import Sequence
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
 import numpy.typing as npt
 
 from rag_eval_lab.config import EmbeddingSettings
+
+if TYPE_CHECKING:
+    from sentence_transformers import SentenceTransformer
 
 Vectors = npt.NDArray[np.float32]
 """A 2-D array with one unit-length row per text."""
@@ -44,19 +47,8 @@ class SentenceTransformerEmbedder:
     """A local sentence-transformers model, run on the CPU by default."""
 
     def __init__(self, settings: EmbeddingSettings) -> None:
-        # Imported here because loading PyTorch takes seconds; commands that
-        # never embed (such as `rag --help` or BM25-only search) stay fast.
-        from sentence_transformers import SentenceTransformer
-
         self._settings = settings
-        try:
-            self._model: SentenceTransformer = SentenceTransformer(settings.model)
-        except OSError as error:
-            raise EmbeddingError(
-                f"Could not load embedding model {settings.model!r}. The first run downloads "
-                f"it from Hugging Face, so check your internet connection and the model "
-                f"name in rag.toml. ({error})"
-            ) from error
+        self._model = _load_model(settings.model)
         dimension = self._model.get_embedding_dimension()
         if dimension is None:
             raise EmbeddingError(f"Model {settings.model!r} doesn't report its dimension")
@@ -90,6 +82,33 @@ class SentenceTransformerEmbedder:
             show_progress_bar=False,
         )
         return np.asarray(vectors, dtype=np.float32)
+
+
+def _load_model(model: str) -> "SentenceTransformer":
+    """Load a model from the local cache, downloading it only if it isn't there.
+
+    Trying the cache first means queries never wait on, or need, the network
+    once the model has been downloaded.
+    """
+    # Imported here because loading PyTorch takes seconds; commands that never
+    # embed (such as `rag --help` or BM25-only search) stay fast.
+    from sentence_transformers import SentenceTransformer
+    from transformers.utils import logging as transformers_logging
+
+    # Hide the "Loading weights" bar; transformers ships this function without type hints.
+    transformers_logging.disable_progress_bar()  # type: ignore[no-untyped-call]
+    try:
+        return SentenceTransformer(model, local_files_only=True)
+    except OSError:
+        pass  # not cached yet
+    try:
+        return SentenceTransformer(model)
+    except OSError as error:
+        raise EmbeddingError(
+            f"Could not load embedding model {model!r}. The first run downloads it "
+            f"from Hugging Face, so check your internet connection and the model "
+            f"name in rag.toml. ({error})"
+        ) from error
 
 
 def create_embedder(settings: EmbeddingSettings) -> Embedder:
