@@ -1,0 +1,187 @@
+"""Tests for running the retrieval evaluation and saving results (R8.1, R8.3, R8.4)."""
+
+import itertools
+import json
+import math
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from helpers import make_settings
+
+from rag_eval_lab.config import ChunkingSettings, RetrievalMode
+from rag_eval_lab.dataset import (
+    ChunkLabel,
+    DatasetMeta,
+    EvalDataset,
+    EvalQuestion,
+    QuestionType,
+    save_questions,
+)
+from rag_eval_lab.evaluation import (
+    ModeResult,
+    RunResult,
+    describe_run,
+    evaluate_retrieval,
+    git_state,
+    save_run,
+)
+from rag_eval_lab.models import Chunk
+from rag_eval_lab.retrieval import Hit, RetrievalResult
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+META = DatasetMeta(
+    name="test", version=1, corpus="test", corpus_dir="x", chunking=ChunkingSettings()
+)
+
+
+def question(qid: str, qtype: QuestionType, relevant: list[str]) -> EvalQuestion:
+    return EvalQuestion(
+        id=qid,
+        question=f"question {qid}",
+        type=qtype,
+        relevant_chunks=[ChunkLabel(chunk_id=c, text_sha256="-") for c in relevant],
+        reference_answer="-",
+    )
+
+
+DATASET = EvalDataset(
+    meta=META,
+    questions=[
+        question("q1", "factual", ["a"]),
+        question("q2", "multi_chunk", ["b", "c"]),
+        question("q3", "unanswerable", []),
+    ],
+)
+
+# The same ranking in every mode: q1's answer is 2nd, q2's are 1st and 4th.
+RANKINGS = {
+    "question q1": ["x", "a", "y"],
+    "question q2": ["b", "y", "z", "c"],
+    "question q3": ["x", "y"],
+}
+
+
+class FakeSearcher:
+    """Returns fixed rankings and records each request."""
+
+    def __init__(self) -> None:
+        self.requests: list[tuple[str, RetrievalMode, int]] = []
+
+    def retrieve(self, query: str, mode: RetrievalMode, k: int) -> RetrievalResult:
+        self.requests.append((query, mode, k))
+        hits = [
+            Hit(rank=rank, score=1 / rank, chunk=_chunk(chunk_id))
+            for rank, chunk_id in enumerate(RANKINGS[query][:k], start=1)
+        ]
+        return RetrievalResult(query=query, mode=mode, k=k, hits=hits)
+
+
+def _chunk(chunk_id: str) -> Chunk:
+    return Chunk(id=chunk_id, source="s", index=0, heading_path=(), start=0, end=1, text=chunk_id)
+
+
+def ticking_clock(step_seconds: float = 0.001) -> Callable[[], float]:
+    """A fake clock that advances by `step_seconds` every time it's read."""
+    readings = itertools.count(0.0, step_seconds)
+    return lambda: next(readings)
+
+
+def run() -> list[ModeResult]:
+    return evaluate_retrieval(DATASET, FakeSearcher(), ["vector"], [1, 3, 5], ticking_clock())
+
+
+def test_run_averages_match_hand_computation() -> None:
+    """R8.1: q1 hit at rank 2 (of 1 relevant); q2 hits at ranks 1 and 4 (of 2).
+
+    recall@1 = (0 + 1/2) / 2 = 0.25    recall@3 = (1 + 1/2) / 2 = 0.75
+    recall@5 = (1 + 1) / 2 = 1.0       MRR = (1/2 + 1) / 2 = 0.75
+    nDCG@10: q1 = 1/log2(3) = 0.630930; q2 = (1 + 1/log2(5)) / (1 + 1/log2(3)) = 0.877215
+    """
+    overall = run()[0].overall
+
+    assert overall.questions == 2
+    assert overall.recall_at == {
+        1: pytest.approx(0.25),
+        3: pytest.approx(0.75),
+        5: pytest.approx(1.0),
+    }
+    assert overall.mrr == pytest.approx(0.75)
+    q2_ndcg = (1 + 1 / math.log2(5)) / (1 + 1 / math.log2(3))
+    assert overall.ndcg_at_10 == pytest.approx((1 / math.log2(3) + q2_ndcg) / 2)
+
+
+def test_unanswerable_questions_are_recorded_but_not_averaged() -> None:
+    result = run()[0]
+
+    assert result.unanswerable_questions == 1
+    q3 = result.questions[2]
+    assert q3.recall_at == {}
+    assert q3.reciprocal_rank is None
+    assert [r.chunk_id for r in q3.retrieved] == ["x", "y"]
+
+
+def test_results_are_broken_down_by_question_type() -> None:
+    by_type = run()[0].by_type
+
+    assert set(by_type) == {"factual", "multi_chunk"}
+    assert by_type["factual"].mrr == pytest.approx(0.5)
+    assert by_type["multi_chunk"].recall_at[1] == pytest.approx(0.5)
+
+
+def test_each_question_records_its_retrieval_and_first_hit() -> None:
+    q1 = run()[0].questions[0]
+
+    assert q1.relevant == ["a"]
+    assert [r.chunk_id for r in q1.retrieved] == ["x", "a", "y"]
+    assert q1.first_relevant_rank == 2
+
+
+def test_every_mode_is_evaluated_to_depth_ten_or_the_largest_k() -> None:
+    """R8.1: one pass per mode; nDCG@10 needs at least 10 results."""
+    searcher = FakeSearcher()
+
+    results = evaluate_retrieval(DATASET, searcher, ["vector", "bm25"], [1, 3, 5])
+
+    assert [r.mode for r in results] == ["vector", "bm25"]
+    assert {k for _, _, k in searcher.requests} == {10}
+    assert len(searcher.requests) == 6
+
+
+def test_latency_is_recorded_per_question_and_in_total() -> None:
+    """R8.3: each search is timed (here a fake clock ticks 1 ms per reading)."""
+    result = run()[0]
+
+    assert all(q.latency_ms == pytest.approx(1.0) for q in result.questions)
+    assert result.total_latency_ms == pytest.approx(3.0)
+    assert result.mean_latency_ms == pytest.approx(1.0)
+
+
+def test_saved_run_records_config_commit_time_and_dataset(tmp_path: Path) -> None:
+    """R8.4: a results file holds the settings, git commit, timestamp and dataset."""
+    questions_path = tmp_path / "set-v1.jsonl"
+    save_questions(questions_path, DATASET.questions)
+    settings = make_settings(tmp_path / "index")
+    timestamp = datetime(2026, 12, 8, 9, 30, 0, tzinfo=UTC)
+
+    info = describe_run(settings, DATASET, questions_path, timestamp)
+    path = save_run(RunResult(run=info, modes=run()), tmp_path / "runs")
+
+    assert path.name.startswith("20261208T093000Z_")
+    saved = RunResult.model_validate_json(path.read_text())
+    assert saved.run.timestamp == timestamp
+    assert saved.run.settings["embedding"]["model"] == "fake-model"
+    assert saved.run.dataset.questions == 3
+    assert saved.run.dataset.checked == 0
+    assert len(saved.run.dataset.sha256) == 64
+    assert saved.modes[0].overall.recall_at[3] == pytest.approx(0.75)
+    assert json.loads(path.read_text())["run"]["git_commit"] == saved.run.git_commit
+
+
+def test_git_state_inside_and_outside_a_repository(tmp_path: Path) -> None:
+    commit, dirty = git_state(REPO_ROOT)
+    assert commit is not None and len(commit) == 40
+    assert isinstance(dirty, bool)
+
+    assert git_state(tmp_path) == (None, None)

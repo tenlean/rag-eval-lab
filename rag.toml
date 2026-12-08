@@ -48,3 +48,8 @@ dataset = "data/eval/uv-docs-v1.jsonl"
 # How many top results that are *not* labelled `rag review` shows per question,
 # so the reviewer can spot a chunk that also contains the answer.
 review_k = 5
+# Retrieval modes `rag eval` compares, and the k values for recall@k.
+modes = ["vector", "bm25", "hybrid"]
+ks = [1, 3, 5, 10]
+# Each run writes a results file here (git-ignored).
+runs_dir = "runs"
