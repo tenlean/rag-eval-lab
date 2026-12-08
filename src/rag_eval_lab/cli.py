@@ -24,6 +24,8 @@ from rag_eval_lab.loaders import normalize_whitespace
 from rag_eval_lab.loading import ModelLoader
 from rag_eval_lab.log import configure_logging, timed
 from rag_eval_lab.models import Chunk
+from rag_eval_lab.reranking import RerankError
+from rag_eval_lab.reranking import retrieve as retrieve_with_rerank
 from rag_eval_lab.retrieval import Hit, RetrievalError, RetrievalResult, SearchIndex
 from rag_eval_lab.review import review_dataset
 from rag_eval_lab.summary import format_run
@@ -124,6 +126,12 @@ def ask(
     explain: Annotated[
         bool, typer.Option("--explain", help="Show scores, ranks and each chunk's full text.")
     ] = False,
+    rerank: Annotated[
+        bool | None,
+        typer.Option(
+            "--rerank/--no-rerank", help="Rerank the candidates. Overrides rerank.enabled."
+        ),
+    ] = None,
     verbose: VerboseOption = False,
 ) -> None:
     """Find the chunks most relevant to a question.
@@ -132,14 +140,24 @@ def ask(
     would be passed to the model.
     """
     configure_logging(verbose)
-    settings = _load_settings_or_exit(config, {"retrieval": {"mode": mode, "k": k}})
+    settings = _load_settings_or_exit(
+        config, {"retrieval": {"mode": mode, "k": k}, "rerank": {"enabled": rerank}}
+    )
     models = ModelLoader(settings)
+    get_reranker = models.reranker if settings.rerank.enabled else None
     try:
         with timed("load_index"):
             index = SearchIndex.load(settings, models.embedder)
         with timed("retrieve"):
-            result = index.retrieve(question, settings.retrieval.mode, settings.retrieval.k)
-    except (RetrievalError, VectorIndexError, EmbeddingError, DeviceError) as error:
+            result = retrieve_with_rerank(
+                index,
+                question,
+                settings.retrieval.mode,
+                settings.retrieval.k,
+                settings,
+                get_reranker,
+            )
+    except (RetrievalError, VectorIndexError, EmbeddingError, RerankError, DeviceError) as error:
         _exit_with_error(str(error))
     _print_result(result, explain)
 
@@ -235,21 +253,30 @@ def review(
 
 
 def _print_result(result: RetrievalResult, explain: bool) -> None:
-    typer.echo(f"Top {len(result.hits)} of k={result.k} chunks ({result.mode}) for: {result.query}")
+    method = (
+        result.mode if result.reranker is None else f"{result.mode}, reranked by {result.reranker}"
+    )
+    typer.echo(f"Top {len(result.hits)} of k={result.k} chunks ({method}) for: {result.query}")
     if not result.hits:
         typer.echo("No matching chunks.")
     for hit in result.hits:
         typer.echo("")
         typer.echo(f"{hit.rank}. [{hit.chunk.id}] {HEADING_SEPARATOR.join(hit.chunk.heading_path)}")
         if explain:
-            _print_explanation(hit)
+            _print_explanation(hit, result.mode)
         else:
             typer.echo(f"   {_snippet(hit.chunk.text)}")
 
 
-def _print_explanation(hit: Hit) -> None:
-    """Score, per-retriever ranks (hybrid), offsets and the chunk's full text."""
-    details = [f"score={hit.score:.4f}"]
+def _print_explanation(hit: Hit, mode: RetrievalMode) -> None:
+    """Scores, first-stage and per-retriever ranks, offsets and the chunk's full text."""
+    if hit.retrieval_rank is None:
+        details = [f"score={hit.score:.4f}"]
+    else:
+        details = [
+            f"rerank={hit.score:.4f}",
+            f"was {mode} #{hit.retrieval_rank} (score={hit.retrieval_score:.4f})",
+        ]
     if hit.component_ranks:
         details += [
             f"{name} #{hit.component_ranks[name]}" if name in hit.component_ranks else f"{name} -"

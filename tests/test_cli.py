@@ -3,7 +3,7 @@
 from pathlib import Path
 
 import pytest
-from fakes import FakeEmbedder
+from fakes import FakeEmbedder, FakeReranker
 from typer.testing import CliRunner, Result
 
 from rag_eval_lab import __version__, loading
@@ -331,3 +331,55 @@ def test_eval_refuses_stale_labels(ingested: Path) -> None:
 
     assert result.exit_code == 1
     assert "labelled with chunk settings" in result.stderr
+
+
+RERANK_SECTION = '[rerank]\nenabled = true\nmodel = "fake-reranker"\ncandidates = 10\n'
+
+
+@pytest.fixture
+def fake_reranker(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(loading, "create_reranker", lambda settings, device: FakeReranker())
+
+
+@pytest.fixture
+def reranking(ingested: Path, fake_reranker: None) -> Path:
+    """The ingested config, with reranking enabled."""
+    ingested.write_text(ingested.read_text() + RERANK_SECTION, encoding="utf-8")
+    return ingested
+
+
+def test_ask_reranks_when_enabled_and_explains_both_ranks(reranking: Path) -> None:
+    """R5.1: reranked hits show the reranker's score and their first-stage rank."""
+    result = ask(reranking, "delete a widget", "-k", "3", "--explain")
+
+    assert result.exit_code == 0, result.output
+    assert "(vector, reranked by fake-reranker)" in result.stdout
+    assert "rerank=" in result.stdout
+    assert "was vector #" in result.stdout
+
+
+def test_ask_no_rerank_switches_it_off(reranking: Path) -> None:
+    """R5.2: reranking can be switched off from the command line."""
+    result = ask(reranking, "delete a widget", "--no-rerank", "--explain")
+
+    assert result.exit_code == 0, result.output
+    assert "reranked by" not in result.stdout
+    assert "rerank=" not in result.stdout
+
+
+def test_ask_rerank_switches_it_on(ingested: Path, fake_reranker: None) -> None:
+    ingested.write_text(
+        ingested.read_text() + RERANK_SECTION.replace("enabled = true", "enabled = false"),
+        encoding="utf-8",
+    )
+
+    result = ask(ingested, "delete a widget", "--rerank")
+
+    assert "reranked by fake-reranker" in result.stdout
+
+
+def test_ask_rerank_without_a_model_is_a_clear_error(ingested: Path) -> None:
+    result = ask(ingested, "delete a widget", "--rerank")
+
+    assert result.exit_code == 1
+    assert "no rerank.model" in result.stderr
