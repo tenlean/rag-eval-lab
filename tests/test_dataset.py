@@ -160,6 +160,13 @@ def test_committed_set_has_at_least_10_unanswerable_questions(committed: EvalDat
     assert sum(not question.answerable for question in committed.questions) >= 10
 
 
+def test_every_committed_question_was_checked_by_hand(committed: EvalDataset) -> None:
+    """R7.4: LLM-drafted labels count only once a person has checked them."""
+    unchecked = [question.id for question in committed.questions if not question.checked]
+
+    assert unchecked == []
+
+
 def test_committed_set_covers_every_question_type(committed: EvalDataset) -> None:
     types = {question.type for question in committed.questions}
 
