@@ -383,3 +383,31 @@ def test_ask_rerank_without_a_model_is_a_clear_error(ingested: Path) -> None:
 
     assert result.exit_code == 1
     assert "no rerank.model" in result.stderr
+
+
+def test_eval_compares_each_mode_with_and_without_reranking(reranking: Path) -> None:
+    """M4 acceptance check (R5.2, R8.1): `eval` shows a with/without reranking comparison."""
+    result = run_eval(reranking)
+
+    assert result.exit_code == 0, result.output
+    lines = result.stdout.splitlines()
+    for mode in ("vector", "bm25", "hybrid"):
+        assert any(line.startswith(f"{mode} ") for line in lines)
+        assert any(line.startswith(f"{mode}+rerank ") for line in lines)
+    assert "Effect of reranking the top 10 candidates with fake-reranker:" in result.stdout
+    assert "reranker on cpu" in result.stdout
+
+
+def test_eval_no_rerank_skips_the_comparison(reranking: Path) -> None:
+    result = run_eval(reranking, "--no-rerank")
+
+    assert result.exit_code == 0, result.output
+    assert "+rerank" not in result.stdout
+    assert "Effect of reranking" not in result.stdout
+
+
+def test_eval_rerank_without_a_model_is_a_clear_error(ingested: Path) -> None:
+    result = run_eval(ingested, "--rerank")
+
+    assert result.exit_code == 1
+    assert "no rerank.model" in result.stderr

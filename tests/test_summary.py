@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 
-from test_evaluation import DATASET, FakeSearcher, ticking_clock
+from test_evaluation import DATASET, STAGE, FakeSearcher, ticking_clock
 
 from rag_eval_lab.evaluation import DatasetInfo, RunInfo, RunResult, evaluate_retrieval
 from rag_eval_lab.summary import format_run
@@ -59,3 +59,20 @@ def test_summary_breaks_recall_down_by_question_type() -> None:
 def test_provisional_warning_disappears_once_everything_is_checked() -> None:
     assert "provisional" in format_run(make_run(checked=2), breakdown_k=3)[1]
     assert format_run(make_run(checked=3), breakdown_k=3)[1] == "Labels checked by hand: 3/3."
+
+
+def test_summary_shows_the_effect_of_reranking() -> None:
+    """M4 acceptance: a with/without reranking comparison, with the ceiling and cost."""
+    modes = evaluate_retrieval(
+        DATASET, FakeSearcher(), ["vector"], [1, 3, 5], ticking_clock(), rerank_stage=STAGE
+    )
+    run = make_run(checked=3).model_copy(update={"modes": modes})
+
+    lines = format_run(run, breakdown_k=3)
+
+    assert [line.split()[0] for line in lines[5:7]] == ["vector", "vector+rerank"]
+    start = lines.index("Effect of reranking the top 30 candidates with test-reranker:")
+    assert lines[start + 1].split() == [
+        "mode", "Δrecall@3", "ΔMRR", "ΔnDCG@10", "recall@30", "(ceiling)", "+ms/query",
+    ]  # fmt: skip
+    assert lines[start + 2].split() == ["vector", "+0.250", "+0.250", "+0.246", "1.000", "+1.0"]

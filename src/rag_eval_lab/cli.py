@@ -17,7 +17,13 @@ from rag_eval_lab.config import (
 from rag_eval_lab.dataset import DatasetError, check_against_index, load_dataset
 from rag_eval_lab.devices import DeviceError
 from rag_eval_lab.embedding import EmbeddingError
-from rag_eval_lab.evaluation import RunResult, describe_run, evaluate_retrieval, save_run
+from rag_eval_lab.evaluation import (
+    RerankStage,
+    RunResult,
+    describe_run,
+    evaluate_retrieval,
+    save_run,
+)
 from rag_eval_lab.indexing import HEADING_SEPARATOR
 from rag_eval_lab.ingest import IngestError, ingest_directory, load_chunks
 from rag_eval_lab.loaders import normalize_whitespace
@@ -175,14 +181,26 @@ def eval_command(
             "Checked like the config file."
         ),
     ] = None,
+    rerank: Annotated[
+        bool | None,
+        typer.Option(
+            "--rerank/--no-rerank",
+            help="Compare each mode with and without reranking. Default: if rerank.model is set.",
+        ),
+    ] = None,
     verbose: VerboseOption = False,
 ) -> None:
     """Measure retrieval on the labelled question set: recall@k, MRR and nDCG@10 per mode.
 
+    With a reranker configured, each mode is also measured after reranking (R8.1).
     Writes a results file to runs/ with the settings, git commit and timestamp.
     """
     configure_logging(verbose)
-    settings = _load_settings_or_exit(config, {"eval": {"dataset": dataset, "modes": mode}})
+    settings = _load_settings_or_exit(
+        config,
+        {"eval": {"dataset": dataset, "modes": mode}, "rerank": {"enabled": rerank}},
+    )
+    compare_rerank = rerank if rerank is not None else settings.rerank.model is not None
     models = ModelLoader(settings)
     questions_path = settings.eval.dataset
     try:
@@ -190,9 +208,23 @@ def eval_command(
             loaded = load_dataset(questions_path)
             index = SearchIndex.load(settings, models.embedder)
             check_against_index(loaded, load_chunks(settings.paths.index_dir), settings.chunking)
+        rerank_stage = (
+            RerankStage(models.reranker(), settings.rerank.candidates, settings.indexing)
+            if compare_rerank
+            else None
+        )
         with timed("evaluate"):
-            modes = evaluate_retrieval(loaded, index, settings.eval.modes, settings.eval.ks)
-    except (DatasetError, RetrievalError, VectorIndexError, EmbeddingError, DeviceError) as error:
+            modes = evaluate_retrieval(
+                loaded, index, settings.eval.modes, settings.eval.ks, rerank_stage=rerank_stage
+            )
+    except (
+        DatasetError,
+        RetrievalError,
+        VectorIndexError,
+        EmbeddingError,
+        RerankError,
+        DeviceError,
+    ) as error:
         _exit_with_error(str(error))
     info = describe_run(settings, loaded, questions_path, datetime.now(UTC), models.devices())
     run_file = save_run(RunResult(run=info, modes=modes), settings.eval.runs_dir)
