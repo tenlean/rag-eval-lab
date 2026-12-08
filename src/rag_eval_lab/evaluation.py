@@ -134,6 +134,10 @@ def evaluate_retrieval(
     depth = max([*ks, NDCG_K])
     results = []
     for mode in modes:
+        if dataset.questions:
+            # One untimed query first, so one-time costs (loading the embedding model)
+            # aren't counted as the latency of whichever question happens to be first.
+            searcher.retrieve(dataset.questions[0].question, mode, depth)
         question_results = [
             _evaluate_question(question, searcher, mode, depth, ks, clock)
             for question in dataset.questions

@@ -146,7 +146,21 @@ def test_every_mode_is_evaluated_to_depth_ten_or_the_largest_k() -> None:
 
     assert [r.mode for r in results] == ["vector", "bm25"]
     assert {k for _, _, k in searcher.requests} == {10}
-    assert len(searcher.requests) == 6
+    assert len(searcher.requests) == 2 * (1 + 3)  # per mode: one warm-up, then 3 questions
+
+
+def test_a_warm_up_query_runs_before_timing_starts() -> None:
+    """R8.3: loading the model on the first query mustn't count as that question's latency."""
+    searcher = FakeSearcher()
+    readings: list[int] = []
+
+    def clock() -> float:
+        readings.append(len(searcher.requests))
+        return 0.0
+
+    evaluate_retrieval(DATASET, searcher, ["vector"], [1], clock)
+
+    assert readings[0] == 1  # the first timing starts after one untimed request
 
 
 def test_latency_is_recorded_per_question_and_in_total() -> None:
