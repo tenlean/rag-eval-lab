@@ -6,7 +6,9 @@ from collections.abc import Sequence
 
 import numpy as np
 
+from rag_eval_lab.config import ProviderName
 from rag_eval_lab.embedding import Vector, Vectors
+from rag_eval_lab.providers.base import ChatResponse, JsonSchema, ModelCall
 
 
 class FakeEmbedder:
@@ -71,3 +73,35 @@ class FakeReranker:
         self.calls.append((query, list(texts)))
         query_words = set(re.findall(r"\w+", query.lower()))
         return [float(len(query_words & set(re.findall(r"\w+", t.lower())))) for t in texts]
+
+
+class FakeChatModel:
+    """Replies with canned text and records every request, like a real ChatModel
+    but offline and free."""
+
+    def __init__(self, reply: str = '{"status": "not_found", "answer": "Nothing."}') -> None:
+        self.reply = reply
+        self.requests: list[tuple[str, str, JsonSchema]] = []
+
+    @property
+    def provider(self) -> ProviderName:
+        return "ollama"
+
+    @property
+    def model(self) -> str:
+        return "fake-chat-model"
+
+    def complete(self, system: str, user: str, schema: JsonSchema) -> ChatResponse:
+        self.requests.append((system, user, schema))
+        return ChatResponse(
+            text=self.reply,
+            call=ModelCall(
+                provider=self.provider,
+                model=self.model,
+                served_by=self.model,
+                input_tokens=len(system.split()) + len(user.split()),
+                output_tokens=len(self.reply.split()),
+                latency_ms=12.5,
+                cost_usd=0.0,
+            ),
+        )
