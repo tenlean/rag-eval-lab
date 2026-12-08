@@ -132,3 +132,100 @@ def test_preformatted_text_drops_surrounding_blank_lines_but_keeps_indent() -> N
     document = builder.build("code.md")
 
     assert document.text == "    indented()"
+
+
+MKDOCS_PAGE = b"""# Install
+
+!!! tip "Check first"
+
+    The script may be inspected:
+
+    === "macOS and Linux"
+
+        ```console
+        $ curl -LsSf https://astral.sh/uv/install.sh | less
+        ```
+
+    === "Windows"
+
+        Use PowerShell.
+
+    Alternatively, download it.
+
+--8<-- "CONTRIBUTING.md"
+
+```text
+!!! note
+    inside a fence stays as is
+```
+"""
+
+
+def test_mkdocs_admonitions_and_tabs_are_read_as_prose() -> None:
+    """R1.2: MkDocs bodies are indented 4 spaces, which CommonMark would read as
+    code. They must come out as normal paragraphs, with tab labels and titles kept."""
+    document = load_document("install.md", MKDOCS_PAGE)
+    texts = block_texts(document)
+
+    assert texts[:3] == ["Check first", "The script may be inspected:", "macOS and Linux"]
+    assert "$ curl -LsSf https://astral.sh/uv/install.sh | less" in texts
+    assert texts[4:7] == ["Windows", "Use PowerShell.", "Alternatively, download it."]
+    assert all(block.heading_path == ("Install",) for block in document.blocks)
+
+
+def test_mkdocs_snippet_includes_are_dropped() -> None:
+    assert "--8<--" not in load_document("install.md", MKDOCS_PAGE).text
+
+
+def test_mkdocs_syntax_inside_fenced_code_is_left_alone() -> None:
+    texts = block_texts(load_document("install.md", MKDOCS_PAGE))
+
+    assert texts[-1] == "!!! note\n    inside a fence stays as is"
+
+
+def test_mkdocs_blocks_inside_a_list_item_stay_in_the_list() -> None:
+    """Markers can be indented, e.g. inside a numbered list; their bodies are one level deeper."""
+    page = b"""# Uninstall
+
+1. Clean up stored data:
+
+    !!! tip
+
+        Remove cached data first.
+
+    === "Windows"
+
+        ```pwsh-session
+        PS> rm uv.exe
+        ```
+
+2. Done.
+"""
+    texts = block_texts(load_document("uninstall.md", page))
+
+    assert texts == [
+        "Clean up stored data:",
+        "Remove cached data first.",
+        "Windows",
+        "PS> rm uv.exe",
+        "Done.",
+    ]
+
+
+def test_fence_only_closes_on_a_matching_fence_line() -> None:
+    """A `~~~^^^` traceback underline inside a backtick fence must not end the fence."""
+    page = b"""# Errors
+
+```console
+    x = build()
+        ~~~~~^^
+```
+
+!!! tip
+
+    Install the compiler.
+"""
+    texts = block_texts(load_document("errors.md", page))
+
+    assert texts[-1] == "Install the compiler."
+    assert not any("!!!" in text for text in texts)

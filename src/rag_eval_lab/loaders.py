@@ -25,6 +25,17 @@ BLOCK_SEPARATOR = "\n\n"
 _FRONT_MATTER = re.compile(r"\A---\r?\n.*?\r?\n---\r?\n", re.DOTALL)
 _BLANK_LINE = re.compile(r"\n\s*\n")
 
+# MkDocs Material block syntax: `!!! note "Optional title"` / `??? tip` admonitions
+# and `=== "Tab label"` content tabs. Each owns the lines below it that are indented
+# 4 spaces more than the marker; the marker itself may be indented (e.g. in a list).
+_MKDOCS_ADMONITION = re.compile(
+    r'^(?P<indent> *)(?:!!!|\?\?\?\+?)\s*[\w-]+(?:\s+"(?P<title>[^"]*)")?\s*$'
+)
+_MKDOCS_TAB = re.compile(r'^(?P<indent> *)===\+?\s+"(?P<title>[^"]*)"\s*$')
+_MKDOCS_SNIPPET = re.compile(r"^\s*-{2}8<-{2}")
+_MKDOCS_INDENT = "    "
+_FENCE_OPEN = re.compile(r"^\s*(?P<fence>`{3,}|~{3,})")
+
 # HTML elements whose contents are never document text.
 _HTML_SKIPPED_TAGS = ("script", "style", "nav", "footer", "noscript", "template")
 # HTML elements that start a new block of text.
@@ -134,7 +145,7 @@ def _parse_plain_text(text: str, builder: DocumentBuilder) -> None:
 
 
 def _parse_markdown(text: str, builder: DocumentBuilder) -> None:
-    text = _FRONT_MATTER.sub("", text, count=1)
+    text = _expand_mkdocs_blocks(_FRONT_MATTER.sub("", text, count=1))
     tokens = MarkdownIt("commonmark").parse(text)
     for index, token in enumerate(tokens):
         if token.type == "heading_open":
@@ -145,6 +156,64 @@ def _parse_markdown(text: str, builder: DocumentBuilder) -> None:
             builder.preformatted(token.content)
         elif token.type == "html_block":
             builder.paragraph(BeautifulSoup(token.content, "html.parser").get_text(" "))
+
+
+def _expand_mkdocs_blocks(text: str) -> str:
+    """Rewrite MkDocs admonitions and content tabs as plain Markdown.
+
+    CommonMark reads their indented bodies as code blocks. This removes the extra
+    4 spaces of indentation so the body is parsed as normal Markdown at the
+    marker's own level (which keeps it inside a list item, for example). A tab's
+    label (e.g. "Windows") or an admonition's title is kept as a paragraph.
+    `--8<--` snippet includes, which point at files outside the document, are
+    dropped. Blocks can nest (tabs inside admonitions), so bodies are expanded
+    recursively. Nothing inside a fenced code block is touched.
+    """
+    lines = text.splitlines()
+    output: list[str] = []
+    open_fence: str | None = None
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        index += 1
+        if open_fence is not None:
+            if _closes_fence(line, open_fence):
+                open_fence = None
+            output.append(line)
+            continue
+        fence = _FENCE_OPEN.match(line)
+        if fence is not None:
+            open_fence = fence.group("fence")
+            output.append(line)
+            continue
+        if _MKDOCS_SNIPPET.match(line):
+            continue
+        marker = _MKDOCS_ADMONITION.match(line) or _MKDOCS_TAB.match(line)
+        if marker is None:
+            output.append(line)
+            continue
+        indent = marker.group("indent")
+        body_prefix = indent + _MKDOCS_INDENT
+        body: list[str] = []
+        while index < len(lines) and (
+            not lines[index].strip() or lines[index].startswith(body_prefix)
+        ):
+            body.append(lines[index].removeprefix(body_prefix))
+            index += 1
+        if marker.group("title"):
+            output += ["", indent + marker.group("title"), ""]
+        expanded = _expand_mkdocs_blocks("\n".join(body)).splitlines()
+        output += ["", *[indent + part if part.strip() else "" for part in expanded], ""]
+    return "\n".join(output)
+
+
+def _closes_fence(line: str, fence: str) -> bool:
+    """CommonMark: a fence closes only on a line of the same character, at least as long.
+
+    So a traceback underline like `~~~~^^^^` inside a backtick fence doesn't close it.
+    """
+    stripped = line.strip()
+    return len(stripped) >= len(fence) and set(stripped) == {fence[0]}
 
 
 def _markdown_inline_text(token: Token) -> str:

@@ -1,4 +1,4 @@
-"""Tests for the command-line interface (R4.4, R10, N5)."""
+"""Tests for the command-line interface (R4.4, R7.4, R10, N5)."""
 
 from pathlib import Path
 
@@ -8,6 +8,15 @@ from typer.testing import CliRunner, Result
 
 from rag_eval_lab import __version__, cli
 from rag_eval_lab.cli import app
+from rag_eval_lab.config import ChunkingSettings
+from rag_eval_lab.dataset import (
+    DatasetMeta,
+    EvalQuestion,
+    label_for,
+    load_dataset,
+    meta_path_for,
+    save_questions,
+)
 from rag_eval_lab.ingest import CHUNKS_FILENAME, load_chunks
 
 runner = CliRunner()
@@ -25,7 +34,8 @@ def config_path(tmp_path: Path) -> Path:
     path.write_text(
         f'[paths]\nindex_dir = "{(tmp_path / "index").as_posix()}"\n'
         "[chunking]\nchunk_size = 200\nchunk_overlap = 20\n"
-        '[embedding]\nmodel = "fake-model"\n',
+        '[embedding]\nmodel = "fake-model"\n'
+        f'[eval]\nruns_dir = "{(tmp_path / "runs").as_posix()}"\n',
         encoding="utf-8",
     )
     return path
@@ -206,3 +216,115 @@ def test_k_above_hybrid_candidates_is_a_config_error(ingested: Path) -> None:
 
     assert result.exit_code == 1
     assert "hybrid_candidates" in result.stderr
+
+
+def write_fixture_dataset(config_path: Path, chunk_size: int = 200) -> Path:
+    """A one-question dataset labelling the first chunk of the ingested fixtures."""
+    chunks = load_chunks(config_path.parent / "index")
+    path = config_path.parent / "fixture-v1.jsonl"
+    question = EvalQuestion(
+        id="q1",
+        question="What are widgets?",
+        type="factual",
+        relevant_chunks=[label_for(chunks[0])],
+        reference_answer="Small, reusable parts.",
+    )
+    save_questions(path, [question])
+    meta = DatasetMeta(
+        name="fixture",
+        version=1,
+        corpus="fixtures",
+        corpus_dir="tests/fixtures/docs",
+        chunking=ChunkingSettings(chunk_size=chunk_size, chunk_overlap=20),
+    )
+    meta_path_for(path).write_text(meta.model_dump_json())
+    return path
+
+
+def test_review_checks_a_question_and_reports_progress(ingested: Path) -> None:
+    """R7.4: `rag review` shows each unchecked question and saves the decision."""
+    path = write_fixture_dataset(ingested)
+
+    result = runner.invoke(
+        app, ["review", "--config", str(ingested), "--dataset", str(path)], input="a\n"
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Q: What are widgets?" in result.stdout
+    assert "Checked by hand: 1 of 1" in result.stdout
+    assert load_dataset(path).questions[0].checked
+
+
+def test_review_with_everything_checked_says_so(ingested: Path) -> None:
+    path = write_fixture_dataset(ingested)
+    runner.invoke(app, ["review", "--config", str(ingested), "--dataset", str(path)], input="a\n")
+
+    result = runner.invoke(app, ["review", "--config", str(ingested), "--dataset", str(path)])
+
+    assert "All 1 questions are already checked." in result.stdout
+
+
+def test_review_refuses_labels_made_with_other_chunk_settings(ingested: Path) -> None:
+    path = write_fixture_dataset(ingested, chunk_size=500)
+
+    result = runner.invoke(app, ["review", "--config", str(ingested), "--dataset", str(path)])
+
+    assert result.exit_code == 1
+    assert "labelled with chunk settings" in result.stderr
+
+
+def run_eval(config_path: Path, *args: str) -> Result:
+    dataset = write_fixture_dataset(config_path)
+    return runner.invoke(
+        app, ["eval", "--config", str(config_path), "--dataset", str(dataset), *args]
+    )
+
+
+def test_eval_prints_metrics_for_each_mode_and_saves_a_run(ingested: Path) -> None:
+    """M3 acceptance check (R8.1, R8.4): `eval` prints recall@k, MRR and nDCG@10 for
+    every retrieval mode and writes a results file."""
+    result = run_eval(ingested)
+
+    assert result.exit_code == 0, result.output
+    lines = result.stdout.splitlines()
+    header = next(line for line in lines if line.startswith("mode"))
+    for column in ("recall@1", "recall@3", "recall@5", "recall@10", "MRR", "nDCG@10"):
+        assert column in header
+    for mode in ("vector", "bm25", "hybrid"):
+        assert any(line.startswith(f"{mode} ") for line in lines)
+    run_files = list((ingested.parent / "runs").glob("*.json"))
+    assert len(run_files) == 1
+    assert f"Saved {run_files[0]}" in result.stdout
+
+
+def test_eval_warns_while_labels_are_unchecked(ingested: Path) -> None:
+    """R7.4: results are flagged as provisional until every label is checked by hand."""
+    result = run_eval(ingested)
+
+    assert "Labels checked by hand: 0/1." in result.stdout
+    assert "provisional" in result.stdout
+
+
+def test_eval_modes_can_be_chosen_on_the_command_line(ingested: Path) -> None:
+    result = run_eval(ingested, "--mode", "bm25")
+
+    assert result.exit_code == 0, result.output
+    assert any(line.startswith("bm25 ") for line in result.stdout.splitlines())
+    assert not any(line.startswith("vector ") for line in result.stdout.splitlines())
+
+
+def test_eval_rejects_an_unknown_mode(ingested: Path) -> None:
+    result = run_eval(ingested, "--mode", "fuzzy")
+
+    assert result.exit_code == 1
+    assert "Invalid settings" in result.stderr
+
+
+def test_eval_refuses_stale_labels(ingested: Path) -> None:
+    """R7.5: labels made with other chunk settings are refused, not silently scored."""
+    dataset = write_fixture_dataset(ingested, chunk_size=500)
+
+    result = runner.invoke(app, ["eval", "--config", str(ingested), "--dataset", str(dataset)])
+
+    assert result.exit_code == 1
+    assert "labelled with chunk settings" in result.stderr

@@ -100,6 +100,28 @@ class RetrievalSettings(BaseModel):
         return self
 
 
+class EvalSettings(BaseModel):
+    """The labelled evaluation set and how it's used."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    dataset: Path = Path("data/eval/uv-docs-v1.jsonl")
+    review_k: int = Field(default=5, gt=0)
+    """How many unlabelled top results `rag review` shows, to help spot missing labels."""
+    modes: list[RetrievalMode] = Field(default=["vector", "bm25", "hybrid"], min_length=1)
+    """Retrieval modes `rag eval` compares."""
+    ks: list[int] = Field(default=[1, 3, 5, 10], min_length=1)
+    """The k values for recall@k (R8.1)."""
+    runs_dir: Path = Path("runs")
+    """Where each eval run's results file is written (git-ignored)."""
+
+    @model_validator(mode="after")
+    def ks_are_positive_and_sorted(self) -> Self:
+        if any(k <= 0 for k in self.ks) or self.ks != sorted(set(self.ks)):
+            raise ValueError(f"ks must be positive, unique and ascending, got {self.ks}")
+        return self
+
+
 class Settings(BaseModel):
     """All settings for a run."""
 
@@ -110,6 +132,7 @@ class Settings(BaseModel):
     embedding: EmbeddingSettings
     indexing: IndexingSettings = IndexingSettings()
     retrieval: RetrievalSettings = RetrievalSettings()
+    eval: EvalSettings = EvalSettings()
 
 
 def load_settings(
