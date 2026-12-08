@@ -10,6 +10,7 @@ from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Protocol
 
 from rag_eval_lab.config import IndexingSettings, RerankSettings, RetrievalMode, Settings
+from rag_eval_lab.devices import GPU_MEMORY_HINT, GpuOutOfMemoryError
 from rag_eval_lab.hub import ModelLoadError, load_cache_first
 from rag_eval_lab.indexing import indexed_text
 from rag_eval_lab.retrieval import Hit, RetrievalResult, Searcher
@@ -54,12 +55,20 @@ class CrossEncoderReranker:
     def score(self, query: str, texts: Sequence[str]) -> list[float]:
         if not texts:
             return []
-        scores = self._model.predict(
-            [(query, text) for text in texts],
-            batch_size=self._batch_size,
-            show_progress_bar=False,
-            convert_to_numpy=True,
-        )
+        import torch
+
+        try:
+            scores = self._model.predict(
+                [(query, text) for text in texts],
+                batch_size=self._batch_size,
+                show_progress_bar=False,
+                convert_to_numpy=True,
+            )
+        except torch.OutOfMemoryError as error:
+            raise GpuOutOfMemoryError(
+                f"Ran out of GPU memory while reranking with {self._name!r}. Try a smaller "
+                f"rerank.batch_size. {GPU_MEMORY_HINT}"
+            ) from error
         return [float(score) for score in scores]
 
 

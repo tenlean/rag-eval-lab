@@ -11,6 +11,7 @@ import numpy as np
 import numpy.typing as npt
 
 from rag_eval_lab.config import EmbeddingSettings
+from rag_eval_lab.devices import GPU_MEMORY_HINT, GpuOutOfMemoryError
 from rag_eval_lab.hub import ModelLoadError, load_cache_first
 
 if TYPE_CHECKING:
@@ -84,14 +85,22 @@ class SentenceTransformerEmbedder:
         return query_vector
 
     def _encode(self, texts: Sequence[str], prompt: str | None) -> Vectors:
-        vectors = self._model.encode(
-            list(texts),
-            prompt=prompt,
-            batch_size=self._settings.batch_size,
-            normalize_embeddings=True,
-            convert_to_numpy=True,
-            show_progress_bar=False,
-        )
+        import torch
+
+        try:
+            vectors = self._model.encode(
+                list(texts),
+                prompt=prompt,
+                batch_size=self._settings.batch_size,
+                normalize_embeddings=True,
+                convert_to_numpy=True,
+                show_progress_bar=False,
+            )
+        except torch.OutOfMemoryError as error:
+            raise GpuOutOfMemoryError(
+                f"Ran out of GPU memory while embedding with {self._settings.model!r}. Try a "
+                f"smaller embedding.batch_size. {GPU_MEMORY_HINT}"
+            ) from error
         return np.asarray(vectors, dtype=np.float32)
 
 

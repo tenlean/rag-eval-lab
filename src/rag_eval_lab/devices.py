@@ -10,6 +10,16 @@ class DeviceError(Exception):
     """Raised when a GPU is required but none is usable."""
 
 
+class GpuOutOfMemoryError(DeviceError):
+    """Raised when a model doesn't fit in the GPU memory that is currently free."""
+
+
+GPU_MEMORY_HINT = (
+    "Another program may be using the GPU (check `nvidia-smi`, e.g. a local LLM server). "
+    'Free some GPU memory, or set [compute] device = "cpu" in rag.toml.'
+)
+
+
 def resolve_device(requested: DeviceSetting) -> str:
     """Turn the configured setting into a concrete device: "cuda" or "cpu"."""
     if requested == "cpu":

@@ -4,12 +4,18 @@ from pathlib import Path
 
 import pytest
 import torch
-from fakes import FakeEmbedder
+from fakes import FakeEmbedder, FakeReranker
 from helpers import make_settings
 
 from rag_eval_lab import loading
-from rag_eval_lab.config import ComputeSettings, DeviceSetting
-from rag_eval_lab.devices import DeviceError, describe_device, resolve_device
+from rag_eval_lab.config import ComputeSettings, DeviceSetting, Settings
+from rag_eval_lab.devices import (
+    DeviceError,
+    GpuOutOfMemoryError,
+    describe_device,
+    resolve_device,
+)
+from rag_eval_lab.hub import load_cache_first
 from rag_eval_lab.loading import ModelLoader
 
 
@@ -59,3 +65,48 @@ def test_loader_builds_the_embedder_once_on_the_resolved_device(
     assert models.embedder() is first
     assert calls == ["cpu"]
     assert models.devices() == {"embedding": "cpu"}
+
+
+# --- Running out of GPU memory ------------------------------------------------
+
+
+def test_out_of_memory_while_loading_is_a_clear_error() -> None:
+    def no_room(name: str, device: str, local_files_only: bool = False) -> None:
+        raise torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 20.00 MiB")
+
+    expected = r"Not enough free GPU memory to load the reranker model 'big/model'\..*nvidia-smi"
+    with pytest.raises(GpuOutOfMemoryError, match=expected):
+        load_cache_first(no_room, "big/model", "cuda", "reranker")
+
+
+def gpu_settings(tmp_path: Path, device: DeviceSetting) -> Settings:
+    return make_settings(tmp_path).model_copy(update={"compute": ComputeSettings(device=device)})
+
+
+def fits_only_on_cpu(settings: object, device: str) -> FakeReranker:
+    if device == "cuda":
+        raise GpuOutOfMemoryError("Not enough free GPU memory.")
+    return FakeReranker()
+
+
+def test_auto_falls_back_to_the_cpu_when_a_model_does_not_fit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Decision 010: "auto" uses the GPU when it can, the CPU otherwise, and says so."""
+    fake_gpu(monkeypatch, True)
+    monkeypatch.setattr(loading, "create_reranker", fits_only_on_cpu)
+    models = ModelLoader(gpu_settings(tmp_path, "auto"))
+
+    models.reranker()
+
+    assert models.devices() == {"reranker": "cpu"}
+    assert "Using the CPU for the reranker model instead" in caplog.text
+
+
+def test_forcing_cuda_never_falls_back(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    fake_gpu(monkeypatch, True)
+    monkeypatch.setattr(loading, "create_reranker", fits_only_on_cpu)
+    models = ModelLoader(gpu_settings(tmp_path, "cuda"))
+
+    with pytest.raises(GpuOutOfMemoryError):
+        models.reranker()

@@ -6,6 +6,8 @@ a model has been downloaded.
 
 from collections.abc import Callable
 
+from rag_eval_lab.devices import GPU_MEMORY_HINT, GpuOutOfMemoryError
+
 
 class ModelLoadError(Exception):
     """Raised when a model is neither cached nor downloadable."""
@@ -22,12 +24,22 @@ def load_cache_first[ModelT](
     from transformers.utils import logging as transformers_logging
 
     transformers_logging.disable_progress_bar()  # type: ignore[no-untyped-call]
+    import torch
+
     try:
         return constructor(name, device=device, local_files_only=True)
     except OSError:
         pass  # not cached yet
+    except torch.OutOfMemoryError as error:
+        raise GpuOutOfMemoryError(
+            f"Not enough free GPU memory to load the {kind} model {name!r}. {GPU_MEMORY_HINT}"
+        ) from error
     try:
         return constructor(name, device=device)
+    except torch.OutOfMemoryError as error:
+        raise GpuOutOfMemoryError(
+            f"Not enough free GPU memory to load the {kind} model {name!r}. {GPU_MEMORY_HINT}"
+        ) from error
     except OSError as error:
         raise ModelLoadError(
             f"Could not load {kind} model {name!r}. The first run downloads it from "
