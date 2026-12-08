@@ -45,6 +45,10 @@ class Hit(BaseModel):
     component_ranks: dict[SingleRetrievalMode, int] = {}
     """Hybrid only: this chunk's rank in each retriever's candidates. A missing
     retriever means it didn't return the chunk at all."""
+    retrieval_rank: int | None = None
+    """Reranked hits only: the rank the first-stage retriever gave this chunk."""
+    retrieval_score: float | None = None
+    """Reranked hits only: the first-stage score (`score` is then the reranker's)."""
 
 
 class RetrievalResult(BaseModel):
@@ -56,6 +60,14 @@ class RetrievalResult(BaseModel):
     mode: RetrievalMode
     k: int
     hits: list[Hit]
+    reranker: str | None = None
+    """The reranking model, if the first-stage results were reranked."""
+
+
+class Searcher(Protocol):
+    """Anything that runs first-stage retrieval for a mode; SearchIndex in practice."""
+
+    def retrieve(self, query: str, mode: RetrievalMode, k: int) -> RetrievalResult: ...
 
 
 class VectorRetriever:

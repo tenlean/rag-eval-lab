@@ -17,7 +17,7 @@ import time
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
@@ -32,13 +32,7 @@ from rag_eval_lab.metrics import (
     recall_at_k,
     reciprocal_rank,
 )
-from rag_eval_lab.retrieval import RetrievalResult
-
-
-class Searcher(Protocol):
-    """Anything that retrieves ranked chunks for a query; SearchIndex in practice."""
-
-    def retrieve(self, query: str, mode: RetrievalMode, k: int) -> RetrievalResult: ...
+from rag_eval_lab.retrieval import Searcher
 
 
 class RetrievedChunk(BaseModel):

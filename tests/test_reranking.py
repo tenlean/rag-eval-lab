@@ -1,4 +1,4 @@
-"""Tests for the cross-encoder reranker (R5.1)."""
+"""Tests for the cross-encoder reranker and the reranking step (R5.1, R5.2)."""
 
 from pathlib import Path
 from typing import Any, ClassVar
@@ -9,9 +9,24 @@ from fakes import FakeEmbedder, FakeReranker
 from helpers import make_settings
 
 from rag_eval_lab import loading
-from rag_eval_lab.config import ComputeSettings, ConfigError, RerankSettings, load_settings
+from rag_eval_lab.config import (
+    ComputeSettings,
+    ConfigError,
+    IndexingSettings,
+    RerankSettings,
+    RetrievalMode,
+    load_settings,
+)
 from rag_eval_lab.loading import ModelLoader
-from rag_eval_lab.reranking import CrossEncoderReranker, RerankError, create_reranker
+from rag_eval_lab.models import Chunk
+from rag_eval_lab.reranking import (
+    CrossEncoderReranker,
+    RerankError,
+    create_reranker,
+    rerank,
+)
+from rag_eval_lab.reranking import retrieve as retrieve_with_rerank
+from rag_eval_lab.retrieval import Hit, RetrievalResult
 
 MODEL = "some/reranker"
 
@@ -132,3 +147,103 @@ def test_real_reranker_prefers_the_relevant_passage() -> None:
     )
 
     assert relevant > unrelated
+
+
+# --- The reranking step ------------------------------------------------------
+
+
+def chunk(chunk_id: str, text: str, heading: tuple[str, ...] = ()) -> Chunk:
+    return Chunk(
+        id=chunk_id, source="s.md", index=0, heading_path=heading,
+        start=0, end=len(text), text=text,
+    )  # fmt: skip
+
+
+def first_stage(*chunks: Chunk) -> RetrievalResult:
+    """A hybrid first-stage result in the given order."""
+    hits = [
+        Hit(rank=rank, score=1 / rank, chunk=c, component_ranks={"vector": rank})
+        for rank, c in enumerate(chunks, start=1)
+    ]
+    return RetrievalResult(query="clear the uv cache", mode="hybrid", k=len(hits), hits=hits)
+
+
+INDEXING = IndexingSettings(include_heading_path=True)
+
+
+def test_rerank_reorders_by_reranker_score_and_keeps_top_k() -> None:
+    """R5.1: candidates are re-ordered by the cross-encoder and cut to k."""
+    candidates = first_stage(
+        chunk("a#0", "unrelated text"),
+        chunk("b#0", "clear the cache"),  # 3 of the 4 query words
+        chunk("c#0", "clear the uv cache now"),  # all 4 query words
+    )
+
+    result = rerank(candidates, FakeReranker(), k=2, indexing=INDEXING)
+
+    assert [hit.chunk.id for hit in result.hits] == ["c#0", "b#0"]
+    assert [hit.rank for hit in result.hits] == [1, 2]
+    assert result.reranker == "fake-reranker"
+    assert result.k == 2
+
+
+def test_reranked_hits_keep_their_first_stage_rank_and_score() -> None:
+    """Needed to explain the ordering and, in M6, to tell ranking from retrieval misses."""
+    candidates = first_stage(chunk("a#0", "nothing"), chunk("b#0", "clear the uv cache"))
+
+    top = rerank(candidates, FakeReranker(), k=1, indexing=INDEXING).hits[0]
+
+    assert top.chunk.id == "b#0"
+    assert top.retrieval_rank == 2
+    assert top.retrieval_score == pytest.approx(0.5)
+    assert top.score == 4.0  # the reranker's score
+    assert top.component_ranks == {"vector": 2}
+
+
+def test_reranker_sees_the_heading_path_like_the_retrievers() -> None:
+    reranker = FakeReranker()
+
+    rerank(first_stage(chunk("a#0", "Run it.", ("Caching",))), reranker, k=1, indexing=INDEXING)
+
+    assert reranker.calls == [("clear the uv cache", ["Caching\n\nRun it."])]
+
+
+def test_equal_reranker_scores_keep_first_stage_order() -> None:
+    candidates = first_stage(chunk("b#0", "same"), chunk("a#0", "same"))
+
+    result = rerank(candidates, FakeReranker(), k=2, indexing=INDEXING)
+
+    assert [hit.chunk.id for hit in result.hits] == ["b#0", "a#0"]
+
+
+class RecordingSearcher:
+    def __init__(self) -> None:
+        self.requested_k: list[int] = []
+
+    def retrieve(self, query: str, mode: RetrievalMode, k: int) -> RetrievalResult:
+        self.requested_k.append(k)
+        return first_stage(*[chunk(f"c{i}#0", "clear the uv cache") for i in range(k)])
+
+
+def test_with_a_reranker_the_first_stage_fetches_n_candidates(tmp_path: Path) -> None:
+    """R5.1: the reranker sees the top N (rerank.candidates), then returns k."""
+    settings = make_settings(tmp_path).model_copy(
+        update={"rerank": RerankSettings(model="r", candidates=30)}
+    )
+    searcher = RecordingSearcher()
+
+    result = retrieve_with_rerank(searcher, "q", "hybrid", 5, settings, FakeReranker)
+
+    assert searcher.requested_k == [30]
+    assert len(result.hits) == 5
+    assert result.reranker == "fake-reranker"
+
+
+def test_without_a_reranker_the_first_stage_returns_k(tmp_path: Path) -> None:
+    """R5.2: reranking can be switched off."""
+    searcher = RecordingSearcher()
+
+    result = retrieve_with_rerank(searcher, "q", "hybrid", 5, make_settings(tmp_path), None)
+
+    assert searcher.requested_k == [5]
+    assert result.reranker is None

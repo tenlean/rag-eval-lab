@@ -6,11 +6,13 @@ embeddings, but far slower, so it only re-orders a short list of candidates
 from the first-stage retriever. See docs/decisions/009-reranker.md.
 """
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Protocol
 
-from rag_eval_lab.config import RerankSettings
+from rag_eval_lab.config import IndexingSettings, RerankSettings, RetrievalMode, Settings
 from rag_eval_lab.hub import ModelLoadError, load_cache_first
+from rag_eval_lab.indexing import indexed_text
+from rag_eval_lab.retrieval import Hit, RetrievalResult, Searcher
 
 if TYPE_CHECKING:
     from sentence_transformers import CrossEncoder
@@ -78,3 +80,54 @@ def create_reranker(settings: RerankSettings, device: str = "cpu") -> Reranker:
     if not settings.model:
         raise RerankError("No reranker is configured: set rerank.model in rag.toml.")
     return CrossEncoderReranker(settings.model, settings.batch_size, device)
+
+
+def rerank(
+    candidates: RetrievalResult, reranker: Reranker, k: int, indexing: IndexingSettings
+) -> RetrievalResult:
+    """Re-score the first-stage candidates and keep the best k (R5.1).
+
+    The reranker sees the same indexed text as the retrievers (heading path, then
+    chunk text). Equal scores keep their first-stage order, so results are
+    deterministic. Each hit keeps its first-stage rank and score.
+    """
+    hits = candidates.hits
+    scores = reranker.score(candidates.query, [indexed_text(hit.chunk, indexing) for hit in hits])
+    order = sorted(range(len(hits)), key=lambda i: (-scores[i], hits[i].rank))
+    reranked = [
+        Hit(
+            rank=new_rank,
+            score=scores[i],
+            chunk=hits[i].chunk,
+            component_ranks=hits[i].component_ranks,
+            retrieval_rank=hits[i].rank,
+            retrieval_score=hits[i].score,
+        )
+        for new_rank, i in enumerate(order[:k], start=1)
+    ]
+    return RetrievalResult(
+        query=candidates.query,
+        mode=candidates.mode,
+        k=k,
+        hits=reranked,
+        reranker=reranker.model_name,
+    )
+
+
+def retrieve(
+    searcher: Searcher,
+    query: str,
+    mode: RetrievalMode,
+    k: int,
+    settings: Settings,
+    get_reranker: Callable[[], Reranker] | None,
+) -> RetrievalResult:
+    """First-stage retrieval, then reranking if a reranker is given (R5.2: it can be off).
+
+    With a reranker, the first stage fetches `rerank.candidates` results and the
+    reranker keeps the best k; without one, the first stage returns k directly.
+    """
+    if get_reranker is None:
+        return searcher.retrieve(query, mode, k)
+    candidates = searcher.retrieve(query, mode, settings.rerank.candidates)
+    return rerank(candidates, get_reranker(), k, settings.indexing)
