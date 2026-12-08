@@ -20,8 +20,9 @@ INSTRUCTION = "Represent this sentence for searching relevant passages: "
 class StubModel:
     """Stands in for sentence_transformers.SentenceTransformer and records each call."""
 
-    def __init__(self, name: str, local_files_only: bool = False) -> None:
+    def __init__(self, name: str, device: str = "cpu", local_files_only: bool = False) -> None:
         self.name = name
+        self.device = device
         self.local_files_only = local_files_only
         self.calls: list[tuple[list[str], dict[str, Any]]] = []
 
@@ -40,8 +41,8 @@ def stub_model(monkeypatch: pytest.MonkeyPatch) -> list[StubModel]:
 
     created: list[StubModel] = []
 
-    def make_model(name: str, local_files_only: bool = False) -> StubModel:
-        model = StubModel(name, local_files_only)
+    def make_model(name: str, device: str = "cpu", local_files_only: bool = False) -> StubModel:
+        model = StubModel(name, device, local_files_only)
         created.append(model)
         return model
 
@@ -101,7 +102,7 @@ def test_empty_document_list_does_not_call_the_model(stub_model: list[StubModel]
 def test_unloadable_model_gives_clear_error(monkeypatch: pytest.MonkeyPatch) -> None:
     import sentence_transformers
 
-    def fail(name: str, local_files_only: bool = False) -> None:
+    def fail(name: str, device: str = "cpu", local_files_only: bool = False) -> None:
         raise OSError("not found on the Hub")
 
     monkeypatch.setattr(sentence_transformers, "SentenceTransformer", fail)
@@ -124,7 +125,9 @@ def test_model_missing_from_cache_is_downloaded(monkeypatch: pytest.MonkeyPatch)
 
     attempts: list[bool] = []
 
-    def cache_miss_then_download(name: str, local_files_only: bool = False) -> StubModel:
+    def cache_miss_then_download(
+        name: str, device: str = "cpu", local_files_only: bool = False
+    ) -> StubModel:
         attempts.append(local_files_only)
         if local_files_only:
             raise OSError("not in the local cache")
@@ -135,6 +138,13 @@ def test_model_missing_from_cache_is_downloaded(monkeypatch: pytest.MonkeyPatch)
     SentenceTransformerEmbedder(make_settings())
 
     assert attempts == [True, False]
+
+
+def test_model_is_loaded_on_the_requested_device(stub_model: list[StubModel]) -> None:
+    embedder = SentenceTransformerEmbedder(make_settings(), device="cuda")
+
+    assert stub_model[0].device == "cuda"
+    assert embedder.device == "cuda"
 
 
 def test_factory_builds_the_configured_backend(stub_model: list[StubModel]) -> None:

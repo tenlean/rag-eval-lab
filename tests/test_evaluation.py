@@ -3,14 +3,14 @@
 import itertools
 import json
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from helpers import make_settings
 
-from rag_eval_lab.config import ChunkingSettings, RetrievalMode
+from rag_eval_lab.config import ChunkingSettings, IndexingSettings, RetrievalMode
 from rag_eval_lab.dataset import (
     ChunkLabel,
     DatasetMeta,
@@ -21,6 +21,7 @@ from rag_eval_lab.dataset import (
 )
 from rag_eval_lab.evaluation import (
     ModeResult,
+    RerankStage,
     RunResult,
     describe_run,
     evaluate_retrieval,
@@ -199,3 +200,87 @@ def test_git_state_inside_and_outside_a_repository(tmp_path: Path) -> None:
     assert isinstance(dirty, bool)
 
     assert git_state(tmp_path) == (None, None)
+
+
+# --- Comparing with and without reranking (R5.2, R8.1) -----------------------
+
+
+class PreferringReranker:
+    """Scores the relevant chunks (a, b, c) 1.0 and everything else 0.0."""
+
+    model_name = "test-reranker"
+    device = "cpu"
+
+    def score(self, query: str, texts: Sequence[str]) -> list[float]:
+        return [1.0 if text in {"a", "b", "c"} else 0.0 for text in texts]
+
+
+STAGE = RerankStage(PreferringReranker(), candidates=30, indexing=IndexingSettings())
+
+
+def run_with_rerank() -> list[ModeResult]:
+    return evaluate_retrieval(
+        DATASET, FakeSearcher(), ["vector"], [1, 3, 5], ticking_clock(), rerank_stage=STAGE
+    )
+
+
+def test_each_mode_is_reported_before_and_after_reranking() -> None:
+    first, reranked = run_with_rerank()
+
+    assert (first.label, reranked.label) == ("vector", "vector+rerank")
+    assert (first.reranker, reranked.reranker) == (None, "test-reranker")
+    assert first.candidates == reranked.candidates == 30
+
+
+def test_reranked_metrics_match_hand_computation() -> None:
+    """R8.1: the reranker moves q1's answer from rank 2 to 1, and q2's second answer
+    from rank 4 to 2.
+
+    recall@1 = (1 + 1/2) / 2 = 0.75    MRR = (1 + 1) / 2 = 1.0    nDCG@10 = 1.0
+    """
+    overall = run_with_rerank()[1].overall
+
+    assert overall.recall_at[1] == pytest.approx(0.75)
+    assert overall.recall_at[3] == pytest.approx(1.0)
+    assert overall.mrr == pytest.approx(1.0)
+    assert overall.ndcg_at_10 == pytest.approx(1.0)
+
+
+def test_first_stage_metrics_are_unchanged_by_the_comparison() -> None:
+    """Fetching N candidates instead of 10 mustn't change the first-stage numbers."""
+    assert run_with_rerank()[0].overall == run()[0].overall
+
+
+def test_both_variants_share_one_retrieval_per_question() -> None:
+    """R5.2: the only difference between the variants is the reranking step."""
+    searcher = FakeSearcher()
+
+    evaluate_retrieval(DATASET, searcher, ["vector"], [1, 3, 5], rerank_stage=STAGE)
+
+    assert len(searcher.requests) == 1 + 3  # one warm-up, then one per question
+    assert {k for _, _, k in searcher.requests} == {30}
+
+
+def test_candidate_recall_is_the_ceiling_for_reranking() -> None:
+    first, reranked = run_with_rerank()
+
+    assert first.candidate_recall == reranked.candidate_recall == pytest.approx(1.0)
+    assert reranked.questions[2].candidate_recall is None  # q3 is unanswerable
+
+
+def test_reranked_latency_includes_retrieval_and_reranking() -> None:
+    """R8.3: the fake clock ticks 1 ms per reading: 1 ms retrieval, 1 ms rerank."""
+    first, reranked = run_with_rerank()
+
+    assert first.questions[0].latency_ms == pytest.approx(1.0)
+    assert reranked.questions[0].latency_ms == pytest.approx(2.0)
+
+
+def test_reranked_results_record_the_first_stage_rank() -> None:
+    q1 = run_with_rerank()[1].questions[0]
+
+    assert [(r.chunk_id, r.retrieval_rank) for r in q1.retrieved] == [
+        ("a", 2),
+        ("x", 1),
+        ("y", 3),
+    ]

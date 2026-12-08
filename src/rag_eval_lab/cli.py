@@ -15,13 +15,23 @@ from rag_eval_lab.config import (
     load_settings,
 )
 from rag_eval_lab.dataset import DatasetError, check_against_index, load_dataset
-from rag_eval_lab.embedding import EmbeddingError, create_embedder
-from rag_eval_lab.evaluation import RunResult, describe_run, evaluate_retrieval, save_run
+from rag_eval_lab.devices import DeviceError
+from rag_eval_lab.embedding import EmbeddingError
+from rag_eval_lab.evaluation import (
+    RerankStage,
+    RunResult,
+    describe_run,
+    evaluate_retrieval,
+    save_run,
+)
 from rag_eval_lab.indexing import HEADING_SEPARATOR
 from rag_eval_lab.ingest import IngestError, ingest_directory, load_chunks
 from rag_eval_lab.loaders import normalize_whitespace
+from rag_eval_lab.loading import ModelLoader
 from rag_eval_lab.log import configure_logging, timed
 from rag_eval_lab.models import Chunk
+from rag_eval_lab.reranking import RerankError
+from rag_eval_lab.reranking import retrieve as retrieve_with_rerank
 from rag_eval_lab.retrieval import Hit, RetrievalError, RetrievalResult, SearchIndex
 from rag_eval_lab.review import review_dataset
 from rag_eval_lab.summary import format_run
@@ -84,12 +94,11 @@ def ingest(
             "chunking": {"chunk_size": chunk_size, "chunk_overlap": chunk_overlap},
         },
     )
+    models = ModelLoader(settings)
     try:
         with timed("ingest"):
-            report = ingest_directory(
-                source_dir, settings, lambda: create_embedder(settings.embedding)
-            )
-    except (IngestError, EmbeddingError) as error:
+            report = ingest_directory(source_dir, settings, models.embedder)
+    except (IngestError, EmbeddingError, DeviceError) as error:
         _exit_with_error(str(error))
 
     typer.echo(f"Ingested {source_dir} into {settings.paths.index_dir}")
@@ -103,6 +112,8 @@ def ingest(
         ("embedded", report.embedded_count),
     ):
         typer.echo(f"  {label:<10} {count}")
+    for model, device in models.devices().items():
+        typer.echo(f"  {model} ran on {device}")
     if report.failed:
         _exit_with_error(f"{len(report.failed)} file(s) could not be read; see the warnings above.")
 
@@ -121,6 +132,12 @@ def ask(
     explain: Annotated[
         bool, typer.Option("--explain", help="Show scores, ranks and each chunk's full text.")
     ] = False,
+    rerank: Annotated[
+        bool | None,
+        typer.Option(
+            "--rerank/--no-rerank", help="Rerank the candidates. Overrides rerank.enabled."
+        ),
+    ] = None,
     verbose: VerboseOption = False,
 ) -> None:
     """Find the chunks most relevant to a question.
@@ -129,13 +146,24 @@ def ask(
     would be passed to the model.
     """
     configure_logging(verbose)
-    settings = _load_settings_or_exit(config, {"retrieval": {"mode": mode, "k": k}})
+    settings = _load_settings_or_exit(
+        config, {"retrieval": {"mode": mode, "k": k}, "rerank": {"enabled": rerank}}
+    )
+    models = ModelLoader(settings)
+    get_reranker = models.reranker if settings.rerank.enabled else None
     try:
         with timed("load_index"):
-            index = SearchIndex.load(settings, lambda: create_embedder(settings.embedding))
+            index = SearchIndex.load(settings, models.embedder)
         with timed("retrieve"):
-            result = index.retrieve(question, settings.retrieval.mode, settings.retrieval.k)
-    except (RetrievalError, VectorIndexError, EmbeddingError) as error:
+            result = retrieve_with_rerank(
+                index,
+                question,
+                settings.retrieval.mode,
+                settings.retrieval.k,
+                settings,
+                get_reranker,
+            )
+    except (RetrievalError, VectorIndexError, EmbeddingError, RerankError, DeviceError) as error:
         _exit_with_error(str(error))
     _print_result(result, explain)
 
@@ -153,25 +181,52 @@ def eval_command(
             "Checked like the config file."
         ),
     ] = None,
+    rerank: Annotated[
+        bool | None,
+        typer.Option(
+            "--rerank/--no-rerank",
+            help="Compare each mode with and without reranking. Default: if rerank.model is set.",
+        ),
+    ] = None,
     verbose: VerboseOption = False,
 ) -> None:
     """Measure retrieval on the labelled question set: recall@k, MRR and nDCG@10 per mode.
 
+    With a reranker configured, each mode is also measured after reranking (R8.1).
     Writes a results file to runs/ with the settings, git commit and timestamp.
     """
     configure_logging(verbose)
-    settings = _load_settings_or_exit(config, {"eval": {"dataset": dataset, "modes": mode}})
+    settings = _load_settings_or_exit(
+        config,
+        {"eval": {"dataset": dataset, "modes": mode}, "rerank": {"enabled": rerank}},
+    )
+    compare_rerank = rerank if rerank is not None else settings.rerank.model is not None
+    models = ModelLoader(settings)
     questions_path = settings.eval.dataset
     try:
         with timed("load_index"):
             loaded = load_dataset(questions_path)
-            index = SearchIndex.load(settings, lambda: create_embedder(settings.embedding))
+            index = SearchIndex.load(settings, models.embedder)
             check_against_index(loaded, load_chunks(settings.paths.index_dir), settings.chunking)
+        rerank_stage = (
+            RerankStage(models.reranker(), settings.rerank.candidates, settings.indexing)
+            if compare_rerank
+            else None
+        )
         with timed("evaluate"):
-            modes = evaluate_retrieval(loaded, index, settings.eval.modes, settings.eval.ks)
-    except (DatasetError, RetrievalError, VectorIndexError, EmbeddingError) as error:
+            modes = evaluate_retrieval(
+                loaded, index, settings.eval.modes, settings.eval.ks, rerank_stage=rerank_stage
+            )
+    except (
+        DatasetError,
+        RetrievalError,
+        VectorIndexError,
+        EmbeddingError,
+        RerankError,
+        DeviceError,
+    ) as error:
         _exit_with_error(str(error))
-    info = describe_run(settings, loaded, questions_path, datetime.now(UTC))
+    info = describe_run(settings, loaded, questions_path, datetime.now(UTC), models.devices())
     run_file = save_run(RunResult(run=info, modes=modes), settings.eval.runs_dir)
 
     breakdown_k = (
@@ -197,13 +252,14 @@ def review(
     """
     configure_logging(verbose)
     settings = _load_settings_or_exit(config, {"eval": {"dataset": dataset}})
+    models = ModelLoader(settings)
     questions_path = settings.eval.dataset
     try:
         loaded = load_dataset(questions_path)
-        index = SearchIndex.load(settings, lambda: create_embedder(settings.embedding))
+        index = SearchIndex.load(settings, models.embedder)
         chunks = load_chunks(settings.paths.index_dir)
         check_against_index(loaded, chunks, settings.chunking)
-    except (DatasetError, RetrievalError, VectorIndexError, EmbeddingError) as error:
+    except (DatasetError, RetrievalError, VectorIndexError, EmbeddingError, DeviceError) as error:
         _exit_with_error(str(error))
     if loaded.checked_count == len(loaded.questions):
         typer.echo(f"All {len(loaded.questions)} questions are already checked.")
@@ -229,21 +285,30 @@ def review(
 
 
 def _print_result(result: RetrievalResult, explain: bool) -> None:
-    typer.echo(f"Top {len(result.hits)} of k={result.k} chunks ({result.mode}) for: {result.query}")
+    method = (
+        result.mode if result.reranker is None else f"{result.mode}, reranked by {result.reranker}"
+    )
+    typer.echo(f"Top {len(result.hits)} of k={result.k} chunks ({method}) for: {result.query}")
     if not result.hits:
         typer.echo("No matching chunks.")
     for hit in result.hits:
         typer.echo("")
         typer.echo(f"{hit.rank}. [{hit.chunk.id}] {HEADING_SEPARATOR.join(hit.chunk.heading_path)}")
         if explain:
-            _print_explanation(hit)
+            _print_explanation(hit, result.mode)
         else:
             typer.echo(f"   {_snippet(hit.chunk.text)}")
 
 
-def _print_explanation(hit: Hit) -> None:
-    """Score, per-retriever ranks (hybrid), offsets and the chunk's full text."""
-    details = [f"score={hit.score:.4f}"]
+def _print_explanation(hit: Hit, mode: RetrievalMode) -> None:
+    """Scores, first-stage and per-retriever ranks, offsets and the chunk's full text."""
+    if hit.retrieval_rank is None:
+        details = [f"score={hit.score:.4f}"]
+    else:
+        details = [
+            f"rerank={hit.score:.4f}",
+            f"was {mode} #{hit.retrieval_rank} (score={hit.retrieval_score:.4f})",
+        ]
     if hit.component_ranks:
         details += [
             f"{name} #{hit.component_ranks[name]}" if name in hit.component_ranks else f"{name} -"

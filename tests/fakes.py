@@ -31,6 +31,10 @@ class FakeEmbedder:
     def dimension(self) -> int:
         return self._dimension
 
+    @property
+    def device(self) -> str:
+        return "cpu"
+
     def embed_documents(self, texts: Sequence[str]) -> Vectors:
         self.embedded_documents.extend(texts)
         rows = [self._embed(text) for text in texts]
@@ -46,3 +50,24 @@ class FakeEmbedder:
             vector[slot] += 1.0
         norm = np.linalg.norm(vector)
         return vector / norm if norm > 0 else vector
+
+
+class FakeReranker:
+    """Scores a text by how many distinct query words it contains. Deterministic and instant."""
+
+    def __init__(self, model_name: str = "fake-reranker") -> None:
+        self._model_name = model_name
+        self.calls: list[tuple[str, list[str]]] = []
+
+    @property
+    def model_name(self) -> str:
+        return self._model_name
+
+    @property
+    def device(self) -> str:
+        return "cpu"
+
+    def score(self, query: str, texts: Sequence[str]) -> list[float]:
+        self.calls.append((query, list(texts)))
+        query_words = set(re.findall(r"\w+", query.lower()))
+        return [float(len(query_words & set(re.findall(r"\w+", t.lower())))) for t in texts]

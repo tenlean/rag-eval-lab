@@ -3,10 +3,10 @@
 from pathlib import Path
 
 import pytest
-from fakes import FakeEmbedder
+from fakes import FakeEmbedder, FakeReranker
 from typer.testing import CliRunner, Result
 
-from rag_eval_lab import __version__, cli
+from rag_eval_lab import __version__, loading
 from rag_eval_lab.cli import app
 from rag_eval_lab.config import ChunkingSettings
 from rag_eval_lab.dataset import (
@@ -25,7 +25,9 @@ runner = CliRunner()
 @pytest.fixture(autouse=True)
 def fake_embedder(monkeypatch: pytest.MonkeyPatch) -> None:
     """The CLI never loads a real model in tests."""
-    monkeypatch.setattr(cli, "create_embedder", lambda settings: FakeEmbedder(settings.model))
+    monkeypatch.setattr(
+        loading, "create_embedder", lambda settings, device: FakeEmbedder(settings.model)
+    )
 
 
 @pytest.fixture
@@ -33,6 +35,7 @@ def config_path(tmp_path: Path) -> Path:
     path = tmp_path / "rag.toml"
     path.write_text(
         f'[paths]\nindex_dir = "{(tmp_path / "index").as_posix()}"\n'
+        '[compute]\ndevice = "cpu"\n'
         "[chunking]\nchunk_size = 200\nchunk_overlap = 20\n"
         '[embedding]\nmodel = "fake-model"\n'
         f'[eval]\nruns_dir = "{(tmp_path / "runs").as_posix()}"\n',
@@ -328,3 +331,83 @@ def test_eval_refuses_stale_labels(ingested: Path) -> None:
 
     assert result.exit_code == 1
     assert "labelled with chunk settings" in result.stderr
+
+
+RERANK_SECTION = '[rerank]\nenabled = true\nmodel = "fake-reranker"\ncandidates = 10\n'
+
+
+@pytest.fixture
+def fake_reranker(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(loading, "create_reranker", lambda settings, device: FakeReranker())
+
+
+@pytest.fixture
+def reranking(ingested: Path, fake_reranker: None) -> Path:
+    """The ingested config, with reranking enabled."""
+    ingested.write_text(ingested.read_text() + RERANK_SECTION, encoding="utf-8")
+    return ingested
+
+
+def test_ask_reranks_when_enabled_and_explains_both_ranks(reranking: Path) -> None:
+    """R5.1: reranked hits show the reranker's score and their first-stage rank."""
+    result = ask(reranking, "delete a widget", "-k", "3", "--explain")
+
+    assert result.exit_code == 0, result.output
+    assert "(vector, reranked by fake-reranker)" in result.stdout
+    assert "rerank=" in result.stdout
+    assert "was vector #" in result.stdout
+
+
+def test_ask_no_rerank_switches_it_off(reranking: Path) -> None:
+    """R5.2: reranking can be switched off from the command line."""
+    result = ask(reranking, "delete a widget", "--no-rerank", "--explain")
+
+    assert result.exit_code == 0, result.output
+    assert "reranked by" not in result.stdout
+    assert "rerank=" not in result.stdout
+
+
+def test_ask_rerank_switches_it_on(ingested: Path, fake_reranker: None) -> None:
+    ingested.write_text(
+        ingested.read_text() + RERANK_SECTION.replace("enabled = true", "enabled = false"),
+        encoding="utf-8",
+    )
+
+    result = ask(ingested, "delete a widget", "--rerank")
+
+    assert "reranked by fake-reranker" in result.stdout
+
+
+def test_ask_rerank_without_a_model_is_a_clear_error(ingested: Path) -> None:
+    result = ask(ingested, "delete a widget", "--rerank")
+
+    assert result.exit_code == 1
+    assert "no rerank.model" in result.stderr
+
+
+def test_eval_compares_each_mode_with_and_without_reranking(reranking: Path) -> None:
+    """M4 acceptance check (R5.2, R8.1): `eval` shows a with/without reranking comparison."""
+    result = run_eval(reranking)
+
+    assert result.exit_code == 0, result.output
+    lines = result.stdout.splitlines()
+    for mode in ("vector", "bm25", "hybrid"):
+        assert any(line.startswith(f"{mode} ") for line in lines)
+        assert any(line.startswith(f"{mode}+rerank ") for line in lines)
+    assert "Effect of reranking the top 10 candidates with fake-reranker:" in result.stdout
+    assert "reranker on cpu" in result.stdout
+
+
+def test_eval_no_rerank_skips_the_comparison(reranking: Path) -> None:
+    result = run_eval(reranking, "--no-rerank")
+
+    assert result.exit_code == 0, result.output
+    assert "+rerank" not in result.stdout
+    assert "Effect of reranking" not in result.stdout
+
+
+def test_eval_rerank_without_a_model_is_a_clear_error(ingested: Path) -> None:
+    result = run_eval(ingested, "--rerank")
+
+    assert result.exit_code == 1
+    assert "no rerank.model" in result.stderr
