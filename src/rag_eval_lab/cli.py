@@ -15,11 +15,13 @@ from rag_eval_lab.config import (
     load_settings,
 )
 from rag_eval_lab.dataset import DatasetError, check_against_index, load_dataset
-from rag_eval_lab.embedding import EmbeddingError, create_embedder
+from rag_eval_lab.devices import DeviceError
+from rag_eval_lab.embedding import EmbeddingError
 from rag_eval_lab.evaluation import RunResult, describe_run, evaluate_retrieval, save_run
 from rag_eval_lab.indexing import HEADING_SEPARATOR
 from rag_eval_lab.ingest import IngestError, ingest_directory, load_chunks
 from rag_eval_lab.loaders import normalize_whitespace
+from rag_eval_lab.loading import ModelLoader
 from rag_eval_lab.log import configure_logging, timed
 from rag_eval_lab.models import Chunk
 from rag_eval_lab.retrieval import Hit, RetrievalError, RetrievalResult, SearchIndex
@@ -84,12 +86,11 @@ def ingest(
             "chunking": {"chunk_size": chunk_size, "chunk_overlap": chunk_overlap},
         },
     )
+    models = ModelLoader(settings)
     try:
         with timed("ingest"):
-            report = ingest_directory(
-                source_dir, settings, lambda: create_embedder(settings.embedding)
-            )
-    except (IngestError, EmbeddingError) as error:
+            report = ingest_directory(source_dir, settings, models.embedder)
+    except (IngestError, EmbeddingError, DeviceError) as error:
         _exit_with_error(str(error))
 
     typer.echo(f"Ingested {source_dir} into {settings.paths.index_dir}")
@@ -103,6 +104,8 @@ def ingest(
         ("embedded", report.embedded_count),
     ):
         typer.echo(f"  {label:<10} {count}")
+    for model, device in models.devices().items():
+        typer.echo(f"  {model} ran on {device}")
     if report.failed:
         _exit_with_error(f"{len(report.failed)} file(s) could not be read; see the warnings above.")
 
@@ -130,12 +133,13 @@ def ask(
     """
     configure_logging(verbose)
     settings = _load_settings_or_exit(config, {"retrieval": {"mode": mode, "k": k}})
+    models = ModelLoader(settings)
     try:
         with timed("load_index"):
-            index = SearchIndex.load(settings, lambda: create_embedder(settings.embedding))
+            index = SearchIndex.load(settings, models.embedder)
         with timed("retrieve"):
             result = index.retrieve(question, settings.retrieval.mode, settings.retrieval.k)
-    except (RetrievalError, VectorIndexError, EmbeddingError) as error:
+    except (RetrievalError, VectorIndexError, EmbeddingError, DeviceError) as error:
         _exit_with_error(str(error))
     _print_result(result, explain)
 
@@ -161,17 +165,18 @@ def eval_command(
     """
     configure_logging(verbose)
     settings = _load_settings_or_exit(config, {"eval": {"dataset": dataset, "modes": mode}})
+    models = ModelLoader(settings)
     questions_path = settings.eval.dataset
     try:
         with timed("load_index"):
             loaded = load_dataset(questions_path)
-            index = SearchIndex.load(settings, lambda: create_embedder(settings.embedding))
+            index = SearchIndex.load(settings, models.embedder)
             check_against_index(loaded, load_chunks(settings.paths.index_dir), settings.chunking)
         with timed("evaluate"):
             modes = evaluate_retrieval(loaded, index, settings.eval.modes, settings.eval.ks)
-    except (DatasetError, RetrievalError, VectorIndexError, EmbeddingError) as error:
+    except (DatasetError, RetrievalError, VectorIndexError, EmbeddingError, DeviceError) as error:
         _exit_with_error(str(error))
-    info = describe_run(settings, loaded, questions_path, datetime.now(UTC))
+    info = describe_run(settings, loaded, questions_path, datetime.now(UTC), models.devices())
     run_file = save_run(RunResult(run=info, modes=modes), settings.eval.runs_dir)
 
     breakdown_k = (
@@ -197,13 +202,14 @@ def review(
     """
     configure_logging(verbose)
     settings = _load_settings_or_exit(config, {"eval": {"dataset": dataset}})
+    models = ModelLoader(settings)
     questions_path = settings.eval.dataset
     try:
         loaded = load_dataset(questions_path)
-        index = SearchIndex.load(settings, lambda: create_embedder(settings.embedding))
+        index = SearchIndex.load(settings, models.embedder)
         chunks = load_chunks(settings.paths.index_dir)
         check_against_index(loaded, chunks, settings.chunking)
-    except (DatasetError, RetrievalError, VectorIndexError, EmbeddingError) as error:
+    except (DatasetError, RetrievalError, VectorIndexError, EmbeddingError, DeviceError) as error:
         _exit_with_error(str(error))
     if loaded.checked_count == len(loaded.questions):
         typer.echo(f"All {len(loaded.questions)} questions are already checked.")

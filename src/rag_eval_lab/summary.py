@@ -13,6 +13,7 @@ def format_run(result: RunResult, breakdown_k: int) -> list[str]:
         f"{modes[0].overall.questions} answerable questions scored "
         f"({modes[0].unanswerable_questions} unanswerable not scored).",
         _checked_line(dataset.checked, dataset.questions),
+        _devices_line(result.run.devices),
         "",
     ]
     header = ["mode", *[f"recall@{k}" for k in ks], "MRR", "nDCG@10", "ms/query"]
@@ -37,6 +38,12 @@ def _checked_line(checked: int, total: int) -> str:
     if checked < total:
         line += " Results are provisional until every label is checked (`rag review`)."
     return line
+
+
+def _devices_line(devices: dict[str, str]) -> str:
+    if not devices:
+        return "Devices: no neural model was needed."
+    return "Devices: " + ", ".join(f"{model} on {device}" for model, device in devices.items())
 
 
 def _type_rows(modes: list[ModeResult], k: int) -> list[list[str]]:

@@ -44,6 +44,18 @@ class ChunkingSettings(BaseModel):
         return self
 
 
+DeviceSetting = Literal["auto", "cpu", "cuda"]
+
+
+class ComputeSettings(BaseModel):
+    """Where the neural models (embedding, reranking) run."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    device: DeviceSetting = "auto"
+    """"auto" uses an NVIDIA GPU when one is usable, otherwise the CPU."""
+
+
 class EmbeddingSettings(BaseModel):
     """Which model turns text into vectors.
 
@@ -129,6 +141,7 @@ class Settings(BaseModel):
 
     paths: PathSettings = PathSettings()
     chunking: ChunkingSettings = ChunkingSettings()
+    compute: ComputeSettings = ComputeSettings()
     embedding: EmbeddingSettings
     indexing: IndexingSettings = IndexingSettings()
     retrieval: RetrievalSettings = RetrievalSettings()

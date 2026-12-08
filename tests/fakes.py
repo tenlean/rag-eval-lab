@@ -31,6 +31,10 @@ class FakeEmbedder:
     def dimension(self) -> int:
         return self._dimension
 
+    @property
+    def device(self) -> str:
+        return "cpu"
+
     def embed_documents(self, texts: Sequence[str]) -> Vectors:
         self.embedded_documents.extend(texts)
         rows = [self._embed(text) for text in texts]

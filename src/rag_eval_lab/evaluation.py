@@ -113,6 +113,9 @@ class RunInfo(BaseModel):
     git_dirty: bool | None
     """True if there were uncommitted changes, so the commit alone doesn't describe the code."""
     dataset: DatasetInfo
+    devices: dict[str, str] = {}
+    """Where each neural model ran, e.g. {"embedding": "cuda (NVIDIA GeForce RTX 2070 SUPER)"}.
+    Latency depends on it; models that weren't needed aren't listed."""
     settings: dict[str, Any]
 
 
@@ -209,7 +212,11 @@ def _summarize(questions: list[QuestionResult], ks: list[int]) -> MetricSummary:
 
 
 def describe_run(
-    settings: Settings, dataset: EvalDataset, questions_path: Path, timestamp: datetime
+    settings: Settings,
+    dataset: EvalDataset,
+    questions_path: Path,
+    timestamp: datetime,
+    devices: dict[str, str] | None = None,
 ) -> RunInfo:
     commit, dirty = git_state(Path.cwd())
     return RunInfo(
@@ -224,6 +231,7 @@ def describe_run(
             questions=len(dataset.questions),
             checked=dataset.checked_count,
         ),
+        devices=devices or {},
         settings=settings.model_dump(mode="json"),
     )
 

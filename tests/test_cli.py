@@ -6,7 +6,7 @@ import pytest
 from fakes import FakeEmbedder
 from typer.testing import CliRunner, Result
 
-from rag_eval_lab import __version__, cli
+from rag_eval_lab import __version__, loading
 from rag_eval_lab.cli import app
 from rag_eval_lab.config import ChunkingSettings
 from rag_eval_lab.dataset import (
@@ -25,7 +25,9 @@ runner = CliRunner()
 @pytest.fixture(autouse=True)
 def fake_embedder(monkeypatch: pytest.MonkeyPatch) -> None:
     """The CLI never loads a real model in tests."""
-    monkeypatch.setattr(cli, "create_embedder", lambda settings: FakeEmbedder(settings.model))
+    monkeypatch.setattr(
+        loading, "create_embedder", lambda settings, device: FakeEmbedder(settings.model)
+    )
 
 
 @pytest.fixture
@@ -33,6 +35,7 @@ def config_path(tmp_path: Path) -> Path:
     path = tmp_path / "rag.toml"
     path.write_text(
         f'[paths]\nindex_dir = "{(tmp_path / "index").as_posix()}"\n'
+        '[compute]\ndevice = "cpu"\n'
         "[chunking]\nchunk_size = 200\nchunk_overlap = 20\n"
         '[embedding]\nmodel = "fake-model"\n'
         f'[eval]\nruns_dir = "{(tmp_path / "runs").as_posix()}"\n',

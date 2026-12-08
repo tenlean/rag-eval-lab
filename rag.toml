@@ -12,6 +12,12 @@ chunk_size = 1000
 # long to fit in one chunk.
 chunk_overlap = 150
 
+[compute]
+# Where the embedding model (and later the reranker) runs: "auto" uses an
+# NVIDIA GPU when one is usable and falls back to the CPU; "cpu" or "cuda"
+# force one. See docs/decisions/010-gpu-support.md.
+device = "auto"
+
 [embedding]
 # Local sentence-transformers model, downloaded from Hugging Face on first use.
 # See docs/decisions/004-embedding-model.md.
