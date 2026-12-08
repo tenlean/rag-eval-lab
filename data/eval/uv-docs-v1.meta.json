@@ -1,0 +1,10 @@
+{
+  "name": "uv-docs",
+  "version": 1,
+  "corpus": "uv documentation, tag 0.13.13 (commit f213d1e)",
+  "corpus_dir": "data/corpus/uv-docs",
+  "chunking": {
+    "chunk_size": 1000,
+    "chunk_overlap": 150
+  }
+}

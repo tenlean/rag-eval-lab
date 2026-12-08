@@ -27,3 +27,25 @@ uv run rag ingest data/corpus/uv-docs
 ```
 
 With the default chunk settings (1,000 characters, 150 overlap) this gives 803 chunks.
+
+## Evaluation set: `eval/uv-docs-v1.jsonl`
+
+60 questions about the corpus, one per line, with [`uv-docs-v1.meta.json`](eval/uv-docs-v1.meta.json) recording the corpus version and the chunk settings (1,000 characters, 150 overlap) that the chunk IDs refer to. The format is described in [`docs/decisions/007-eval-set-format.md`](../docs/decisions/007-eval-set-format.md).
+
+| Type | Count | What it tests |
+| :- | -: | :- |
+| `keyword` | 14 | Hinges on an exact term: a flag, environment variable or file name |
+| `paraphrase` | 14 | Asked in different words from the docs |
+| `factual` | 12 | A direct question about one passage, in the docs' own words |
+| `multi_chunk` | 8 | The answer is spread over two or more chunks |
+| `unanswerable` | 12 | The docs don't contain the answer (R7.3) |
+
+Each answerable question lists **every** chunk that contains the answer, or part of it, so 48 answerable questions carry 80 labels. A chunk that answers the question but isn't labelled would wrongly count as a retrieval miss.
+
+Unanswerable questions are plausible uv questions that these docs don't answer: none of their key terms appear in the corpus, or they appear only in an unrelated context. Their reference answer is "Not found in the documents."
+
+### How it was made (R7.4)
+
+1. **Drafted with an LLM.** The questions, labels and reference answers were drafted by Claude, an AI model, working from the chunked corpus text. Each label was read against its chunk's full text.
+2. **Searched for missing labels.** For every answerable question, the top 5 results from both vector and BM25 search were read, and any chunk that also contained the answer was added (24 labels added to 16 questions). Unanswerable questions were checked by searching the whole corpus for their key terms.
+3. **Checked by hand.** Every question must then be checked by a person with `uv run rag review`, which shows the question, its reference answer, the full text of each labelled chunk, and the top unlabelled results. The `checked` field records which questions have been reviewed, and `rag eval` reports the count. Results from questions that haven't been checked yet should be treated as provisional.

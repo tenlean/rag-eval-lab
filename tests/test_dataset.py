@@ -1,10 +1,11 @@
-"""Tests for the evaluation dataset format and its checks (R7.2, R7.3, R7.5)."""
+"""Tests for the evaluation dataset format, its checks, and the committed set (R7.2, R7.3, R7.5)."""
 
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
+from rag_eval_lab.chunking import chunk_document
 from rag_eval_lab.config import ChunkingSettings
 from rag_eval_lab.dataset import (
     DatasetError,
@@ -17,6 +18,8 @@ from rag_eval_lab.dataset import (
     meta_path_for,
     save_questions,
 )
+from rag_eval_lab.ingest import discover_files
+from rag_eval_lab.loaders import load_document
 from rag_eval_lab.models import Chunk
 
 SETTINGS = ChunkingSettings(chunk_size=1000, chunk_overlap=150)
@@ -133,3 +136,53 @@ def test_malformed_line_is_a_clear_error(tmp_path: Path) -> None:
 
     with pytest.raises(DatasetError, match="Invalid dataset"):
         load_dataset(path)
+
+
+# --- The committed evaluation set ---------------------------------------------
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+COMMITTED_DATASET = REPO_ROOT / "data" / "eval" / "uv-docs-v1.jsonl"
+
+
+@pytest.fixture(scope="module")
+def committed() -> EvalDataset:
+    return load_dataset(COMMITTED_DATASET)
+
+
+def test_committed_set_has_at_least_50_questions(committed: EvalDataset) -> None:
+    """R7.2: at least 50 questions, each with a reference answer."""
+    assert len(committed.questions) >= 50
+    assert all(question.reference_answer.strip() for question in committed.questions)
+
+
+def test_committed_set_has_at_least_10_unanswerable_questions(committed: EvalDataset) -> None:
+    """R7.3: at least 10 questions can't be answered from the corpus."""
+    assert sum(not question.answerable for question in committed.questions) >= 10
+
+
+def test_committed_set_covers_every_question_type(committed: EvalDataset) -> None:
+    types = {question.type for question in committed.questions}
+
+    assert types == {"factual", "keyword", "paraphrase", "multi_chunk", "unanswerable"}
+
+
+def test_multi_chunk_questions_have_several_labels(committed: EvalDataset) -> None:
+    multi = [q for q in committed.questions if q.type == "multi_chunk"]
+
+    assert multi
+    assert all(len(question.relevant_chunks) >= 2 for question in multi)
+
+
+def test_committed_labels_match_the_committed_corpus(committed: EvalDataset) -> None:
+    """R7.5: every label's chunk ID exists, and still has the text it was labelled
+    with, when the corpus is chunked with the dataset's recorded settings."""
+    corpus_dir = REPO_ROOT / committed.meta.corpus_dir
+    chunks = [
+        chunk
+        for path, source in discover_files(corpus_dir)
+        for chunk in chunk_document(
+            load_document(source, path.read_bytes()), committed.meta.chunking
+        )
+    ]
+
+    check_against_index(committed, chunks, committed.meta.chunking)
