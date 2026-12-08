@@ -48,13 +48,3 @@ dev = [
     "pytest>=9.2.0",
     "ruff>=0.17.6",
 ]
-
-# Install the CPU-only PyTorch build on Linux and Windows (macOS wheels on PyPI
-# are already CPU-only). It avoids several GB of CUDA libraries.
-[tool.uv.sources]
-torch = [{ index = "pytorch-cpu", marker = "sys_platform != 'darwin'" }]
-
-[[tool.uv.index]]
-name = "pytorch-cpu"
-url = "https://download.pytorch.org/whl/cpu"
-explicit = true

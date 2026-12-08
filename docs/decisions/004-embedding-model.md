@@ -1,5 +1,8 @@
 # 004: Embedding model and backend
 
+> **Superseded in part by [010](010-gpu-support.md):** PyTorch is now installed
+> from PyPI (CUDA-capable) and the device is chosen at run time.
+
 ## Context
 
 R3.1 needs chunks embedded into vectors for semantic search. The spec asks
