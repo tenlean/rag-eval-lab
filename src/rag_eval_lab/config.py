@@ -100,6 +100,16 @@ class RetrievalSettings(BaseModel):
         return self
 
 
+class EvalSettings(BaseModel):
+    """The labelled evaluation set and how it's used."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    dataset: Path = Path("data/eval/uv-docs-v1.jsonl")
+    review_k: int = Field(default=5, gt=0)
+    """How many unlabelled top results `rag review` shows, to help spot missing labels."""
+
+
 class Settings(BaseModel):
     """All settings for a run."""
 
@@ -110,6 +120,7 @@ class Settings(BaseModel):
     embedding: EmbeddingSettings
     indexing: IndexingSettings = IndexingSettings()
     retrieval: RetrievalSettings = RetrievalSettings()
+    eval: EvalSettings = EvalSettings()
 
 
 def load_settings(

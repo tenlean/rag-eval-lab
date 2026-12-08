@@ -41,3 +41,10 @@ bm25_b = 0.75
 # fusion, score = sum of 1 / (rrf_k + rank). 60 is the value from the RRF paper.
 hybrid_candidates = 50
 rrf_k = 60
+
+[eval]
+# The labelled question set (see data/README.md). Its .meta.json sits beside it.
+dataset = "data/eval/uv-docs-v1.jsonl"
+# How many top results that are *not* labelled `rag review` shows per question,
+# so the reviewer can spot a chunk that also contains the answer.
+review_k = 5

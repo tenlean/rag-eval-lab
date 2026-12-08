@@ -1,4 +1,4 @@
-"""Tests for the command-line interface (R4.4, R10, N5)."""
+"""Tests for the command-line interface (R4.4, R7.4, R10, N5)."""
 
 from pathlib import Path
 
@@ -8,6 +8,15 @@ from typer.testing import CliRunner, Result
 
 from rag_eval_lab import __version__, cli
 from rag_eval_lab.cli import app
+from rag_eval_lab.config import ChunkingSettings
+from rag_eval_lab.dataset import (
+    DatasetMeta,
+    EvalQuestion,
+    label_for,
+    load_dataset,
+    meta_path_for,
+    save_questions,
+)
 from rag_eval_lab.ingest import CHUNKS_FILENAME, load_chunks
 
 runner = CliRunner()
@@ -206,3 +215,58 @@ def test_k_above_hybrid_candidates_is_a_config_error(ingested: Path) -> None:
 
     assert result.exit_code == 1
     assert "hybrid_candidates" in result.stderr
+
+
+def write_fixture_dataset(config_path: Path, chunk_size: int = 200) -> Path:
+    """A one-question dataset labelling the first chunk of the ingested fixtures."""
+    chunks = load_chunks(config_path.parent / "index")
+    path = config_path.parent / "fixture-v1.jsonl"
+    question = EvalQuestion(
+        id="q1",
+        question="What are widgets?",
+        type="factual",
+        relevant_chunks=[label_for(chunks[0])],
+        reference_answer="Small, reusable parts.",
+    )
+    save_questions(path, [question])
+    meta = DatasetMeta(
+        name="fixture",
+        version=1,
+        corpus="fixtures",
+        corpus_dir="tests/fixtures/docs",
+        chunking=ChunkingSettings(chunk_size=chunk_size, chunk_overlap=20),
+    )
+    meta_path_for(path).write_text(meta.model_dump_json())
+    return path
+
+
+def test_review_checks_a_question_and_reports_progress(ingested: Path) -> None:
+    """R7.4: `rag review` shows each unchecked question and saves the decision."""
+    path = write_fixture_dataset(ingested)
+
+    result = runner.invoke(
+        app, ["review", "--config", str(ingested), "--dataset", str(path)], input="a\n"
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Q: What are widgets?" in result.stdout
+    assert "Checked by hand: 1 of 1" in result.stdout
+    assert load_dataset(path).questions[0].checked
+
+
+def test_review_with_everything_checked_says_so(ingested: Path) -> None:
+    path = write_fixture_dataset(ingested)
+    runner.invoke(app, ["review", "--config", str(ingested), "--dataset", str(path)], input="a\n")
+
+    result = runner.invoke(app, ["review", "--config", str(ingested), "--dataset", str(path)])
+
+    assert "All 1 questions are already checked." in result.stdout
+
+
+def test_review_refuses_labels_made_with_other_chunk_settings(ingested: Path) -> None:
+    path = write_fixture_dataset(ingested, chunk_size=500)
+
+    result = runner.invoke(app, ["review", "--config", str(ingested), "--dataset", str(path)])
+
+    assert result.exit_code == 1
+    assert "labelled with chunk settings" in result.stderr
