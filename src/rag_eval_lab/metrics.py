@@ -9,6 +9,9 @@ answerable questions. See docs/decisions/008-retrieval-metrics.md.
 import math
 from collections.abc import Collection, Sequence
 
+NDCG_K = 10
+"""nDCG is reported at this cut-off, so evaluation always retrieves at least this deep."""
+
 
 def recall_at_k(retrieved: Sequence[str], relevant: Collection[str], k: int) -> float:
     """The fraction of relevant chunks that appear in the top k.

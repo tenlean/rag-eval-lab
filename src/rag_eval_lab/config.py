@@ -11,6 +11,8 @@ from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from rag_eval_lab.metrics import NDCG_K
+
 DEFAULT_CONFIG_PATH = Path("rag.toml")
 
 
@@ -134,6 +136,29 @@ class EvalSettings(BaseModel):
         return self
 
 
+class RerankSettings(BaseModel):
+    """The cross-encoder that re-scores the top retrieved candidates (R5).
+
+    The model has no default here, like the embedding model: it must be named in
+    rag.toml. `eval` compares every mode with and without reranking whenever a
+    model is set; `enabled` only decides whether `ask` reranks by default.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    enabled: bool = False
+    model: str | None = None
+    candidates: int = Field(default=30, gt=0)
+    """How many first-stage results (N) the reranker re-scores."""
+    batch_size: int = Field(default=32, gt=0)
+
+    @model_validator(mode="after")
+    def enabled_needs_a_model(self) -> Self:
+        if self.enabled and not self.model:
+            raise ValueError("rerank.enabled is true, but no rerank.model is set")
+        return self
+
+
 class Settings(BaseModel):
     """All settings for a run."""
 
@@ -145,7 +170,21 @@ class Settings(BaseModel):
     embedding: EmbeddingSettings
     indexing: IndexingSettings = IndexingSettings()
     retrieval: RetrievalSettings = RetrievalSettings()
+    rerank: RerankSettings = RerankSettings()
     eval: EvalSettings = EvalSettings()
+
+    @model_validator(mode="after")
+    def enough_rerank_candidates(self) -> Self:
+        """The reranker can only return what it was given, so N must cover every k used."""
+        if self.rerank.model is None:
+            return self
+        needed = max(self.retrieval.k, *self.eval.ks, NDCG_K)
+        if self.rerank.candidates < needed:
+            raise ValueError(
+                f"rerank.candidates ({self.rerank.candidates}) must be at least {needed}, "
+                "the largest k used by ask and eval (including nDCG@10)"
+            )
+        return self
 
 
 def load_settings(

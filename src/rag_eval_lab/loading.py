@@ -1,4 +1,4 @@
-"""Load neural models lazily, on the configured device, and remember what was used.
+"""Load neural models (embedder, reranker) lazily on the configured device, and record it.
 
 Commands create one ModelLoader and hand its methods to the stages that may
 need a model. A model is only loaded the first time it is asked for, so
@@ -10,6 +10,7 @@ records and terminal output.
 from rag_eval_lab.config import Settings
 from rag_eval_lab.devices import describe_device, resolve_device
 from rag_eval_lab.embedding import Embedder, create_embedder
+from rag_eval_lab.reranking import Reranker, create_reranker
 
 
 class ModelLoader:
@@ -17,6 +18,7 @@ class ModelLoader:
         self._settings = settings
         self._device: str | None = None
         self._embedder: Embedder | None = None
+        self._reranker: Reranker | None = None
 
     def device(self) -> str:
         if self._device is None:
@@ -28,9 +30,16 @@ class ModelLoader:
             self._embedder = create_embedder(self._settings.embedding, self.device())
         return self._embedder
 
+    def reranker(self) -> Reranker:
+        if self._reranker is None:
+            self._reranker = create_reranker(self._settings.rerank, self.device())
+        return self._reranker
+
     def devices(self) -> dict[str, str]:
         """Where each model that has actually been loaded runs, e.g. {"embedding": "cpu"}."""
         loaded: dict[str, str] = {}
         if self._embedder is not None:
             loaded["embedding"] = describe_device(self._embedder.device)
+        if self._reranker is not None:
+            loaded["reranker"] = describe_device(self._reranker.device)
         return loaded

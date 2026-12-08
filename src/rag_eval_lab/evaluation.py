@@ -25,6 +25,7 @@ from rag_eval_lab.config import RetrievalMode, Settings, SingleRetrievalMode
 from rag_eval_lab.dataset import EvalDataset, EvalQuestion, QuestionType
 from rag_eval_lab.files import write_atomically
 from rag_eval_lab.metrics import (
+    NDCG_K,
     first_relevant_rank,
     mean,
     ndcg_at_k,
@@ -32,8 +33,6 @@ from rag_eval_lab.metrics import (
     reciprocal_rank,
 )
 from rag_eval_lab.retrieval import RetrievalResult
-
-NDCG_K = 10
 
 
 class Searcher(Protocol):

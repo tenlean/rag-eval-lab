@@ -48,6 +48,15 @@ bm25_b = 0.75
 hybrid_candidates = 50
 rrf_k = 60
 
+[rerank]
+# A cross-encoder re-scores the top `candidates` first-stage results and keeps
+# the best k (see docs/decisions/009-reranker.md). `eval` compares every mode
+# with and without it; `enabled` sets whether `ask` reranks by default.
+enabled = true
+model = "cross-encoder/ms-marco-MiniLM-L6-v2"
+candidates = 30
+batch_size = 32
+
 [eval]
 # The labelled question set (see data/README.md). Its .meta.json sits beside it.
 dataset = "data/eval/uv-docs-v1.jsonl"
