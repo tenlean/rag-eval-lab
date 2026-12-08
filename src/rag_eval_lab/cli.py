@@ -1,5 +1,6 @@
 """Command-line interface, exposed as the `rag` command (R10)."""
 
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any, NoReturn
 
@@ -15,6 +16,7 @@ from rag_eval_lab.config import (
 )
 from rag_eval_lab.dataset import DatasetError, check_against_index, load_dataset
 from rag_eval_lab.embedding import EmbeddingError, create_embedder
+from rag_eval_lab.evaluation import RunResult, describe_run, evaluate_retrieval, save_run
 from rag_eval_lab.indexing import HEADING_SEPARATOR
 from rag_eval_lab.ingest import IngestError, ingest_directory, load_chunks
 from rag_eval_lab.loaders import normalize_whitespace
@@ -22,6 +24,7 @@ from rag_eval_lab.log import configure_logging, timed
 from rag_eval_lab.models import Chunk
 from rag_eval_lab.retrieval import Hit, RetrievalError, RetrievalResult, SearchIndex
 from rag_eval_lab.review import review_dataset
+from rag_eval_lab.summary import format_run
 from rag_eval_lab.vector_store import VectorIndexError
 
 app = typer.Typer(
@@ -135,6 +138,49 @@ def ask(
     except (RetrievalError, VectorIndexError, EmbeddingError) as error:
         _exit_with_error(str(error))
     _print_result(result, explain)
+
+
+@app.command(name="eval")
+def eval_command(
+    config: ConfigOption = DEFAULT_CONFIG_PATH,
+    dataset: Annotated[
+        Path | None, typer.Option(help="Questions file to evaluate. Overrides eval.dataset.")
+    ] = None,
+    mode: Annotated[
+        list[str] | None,
+        typer.Option(
+            help="vector, bm25 or hybrid; repeat for several. Overrides eval.modes. "
+            "Checked like the config file."
+        ),
+    ] = None,
+    verbose: VerboseOption = False,
+) -> None:
+    """Measure retrieval on the labelled question set: recall@k, MRR and nDCG@10 per mode.
+
+    Writes a results file to runs/ with the settings, git commit and timestamp.
+    """
+    configure_logging(verbose)
+    settings = _load_settings_or_exit(config, {"eval": {"dataset": dataset, "modes": mode}})
+    questions_path = settings.eval.dataset
+    try:
+        with timed("load_index"):
+            loaded = load_dataset(questions_path)
+            index = SearchIndex.load(settings, lambda: create_embedder(settings.embedding))
+            check_against_index(loaded, load_chunks(settings.paths.index_dir), settings.chunking)
+        with timed("evaluate"):
+            modes = evaluate_retrieval(loaded, index, settings.eval.modes, settings.eval.ks)
+    except (DatasetError, RetrievalError, VectorIndexError, EmbeddingError) as error:
+        _exit_with_error(str(error))
+    info = describe_run(settings, loaded, questions_path, datetime.now(UTC))
+    run_file = save_run(RunResult(run=info, modes=modes), settings.eval.runs_dir)
+
+    breakdown_k = (
+        settings.retrieval.k if settings.retrieval.k in settings.eval.ks else max(settings.eval.ks)
+    )
+    for line in format_run(RunResult(run=info, modes=modes), breakdown_k):
+        typer.echo(line)
+    typer.echo("")
+    typer.echo(f"Saved {run_file}")
 
 
 @app.command()

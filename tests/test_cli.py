@@ -34,7 +34,8 @@ def config_path(tmp_path: Path) -> Path:
     path.write_text(
         f'[paths]\nindex_dir = "{(tmp_path / "index").as_posix()}"\n'
         "[chunking]\nchunk_size = 200\nchunk_overlap = 20\n"
-        '[embedding]\nmodel = "fake-model"\n',
+        '[embedding]\nmodel = "fake-model"\n'
+        f'[eval]\nruns_dir = "{(tmp_path / "runs").as_posix()}"\n',
         encoding="utf-8",
     )
     return path
@@ -267,6 +268,63 @@ def test_review_refuses_labels_made_with_other_chunk_settings(ingested: Path) ->
     path = write_fixture_dataset(ingested, chunk_size=500)
 
     result = runner.invoke(app, ["review", "--config", str(ingested), "--dataset", str(path)])
+
+    assert result.exit_code == 1
+    assert "labelled with chunk settings" in result.stderr
+
+
+def run_eval(config_path: Path, *args: str) -> Result:
+    dataset = write_fixture_dataset(config_path)
+    return runner.invoke(
+        app, ["eval", "--config", str(config_path), "--dataset", str(dataset), *args]
+    )
+
+
+def test_eval_prints_metrics_for_each_mode_and_saves_a_run(ingested: Path) -> None:
+    """M3 acceptance check (R8.1, R8.4): `eval` prints recall@k, MRR and nDCG@10 for
+    every retrieval mode and writes a results file."""
+    result = run_eval(ingested)
+
+    assert result.exit_code == 0, result.output
+    lines = result.stdout.splitlines()
+    header = next(line for line in lines if line.startswith("mode"))
+    for column in ("recall@1", "recall@3", "recall@5", "recall@10", "MRR", "nDCG@10"):
+        assert column in header
+    for mode in ("vector", "bm25", "hybrid"):
+        assert any(line.startswith(f"{mode} ") for line in lines)
+    run_files = list((ingested.parent / "runs").glob("*.json"))
+    assert len(run_files) == 1
+    assert f"Saved {run_files[0]}" in result.stdout
+
+
+def test_eval_warns_while_labels_are_unchecked(ingested: Path) -> None:
+    """R7.4: results are flagged as provisional until every label is checked by hand."""
+    result = run_eval(ingested)
+
+    assert "Labels checked by hand: 0/1." in result.stdout
+    assert "provisional" in result.stdout
+
+
+def test_eval_modes_can_be_chosen_on_the_command_line(ingested: Path) -> None:
+    result = run_eval(ingested, "--mode", "bm25")
+
+    assert result.exit_code == 0, result.output
+    assert any(line.startswith("bm25 ") for line in result.stdout.splitlines())
+    assert not any(line.startswith("vector ") for line in result.stdout.splitlines())
+
+
+def test_eval_rejects_an_unknown_mode(ingested: Path) -> None:
+    result = run_eval(ingested, "--mode", "fuzzy")
+
+    assert result.exit_code == 1
+    assert "Invalid settings" in result.stderr
+
+
+def test_eval_refuses_stale_labels(ingested: Path) -> None:
+    """R7.5: labels made with other chunk settings are refused, not silently scored."""
+    dataset = write_fixture_dataset(ingested, chunk_size=500)
+
+    result = runner.invoke(app, ["eval", "--config", str(ingested), "--dataset", str(dataset)])
 
     assert result.exit_code == 1
     assert "labelled with chunk settings" in result.stderr
