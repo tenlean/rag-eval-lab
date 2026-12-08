@@ -17,8 +17,8 @@ weakest: paraphrased questions and answers spread over several chunks.
   per candidate. Two stages get most of the accuracy for a fraction of the
   cost.
 - **Default model `cross-encoder/ms-marco-MiniLM-L6-v2`** (Apache-2.0, 91 MB),
-  named only in `rag.toml`. Three larger models were measured against it on
-  this corpus; see the README's reranking section.
+  named only in `rag.toml`. Three other models were measured against it on
+  this corpus (below).
 - **N = 30 candidates.** Enough to bring up chunks that the first stage ranked
   well below the top 10, small enough to keep reranking to tens of
   milliseconds per query. Config refuses an N smaller than any k used.
@@ -34,6 +34,23 @@ weakest: paraphrased questions and answers spread over several chunks.
 - **Same loading rules as the embedder:** loaded lazily, cache first, on the
   GPU when available (decision 010).
 
+## Measured comparison
+
+Hybrid retrieval, top 30 candidates reranked, 49 answerable questions, on an
+NVIDIA RTX 2070 SUPER:
+
+| Reranker | MRR | nDCG@10 | recall@5 | Added ms/query |
+| :- | -: | -: | -: | -: |
+| none | 0.839 | 0.844 | 0.850 | |
+| MiniLM-L6 (23M) | 0.932 | 0.884 | 0.879 | +61 |
+| mxbai-rerank-xsmall (71M) | 0.916 | 0.892 | 0.886 | +90 |
+| bge-reranker-base (278M) | 0.884 | 0.851 | 0.872 | +386 |
+| bge-reranker-v2-m3 (568M) | 0.915 | 0.891 | 0.903 | +1,234 |
+
+The largest model is 20× slower than MiniLM for gains within one question's
+worth (about 0.02), and none of the larger models improves MRR. MiniLM stays
+the default.
+
 ## Alternatives considered
 
 - **No reranker, a better embedding model instead:** cheaper per query, but
@@ -41,8 +58,8 @@ weakest: paraphrased questions and answers spread over several chunks.
 - **An LLM as reranker** (ask the generation model to rank chunks): strong,
   but slow and costly per query, and it mixes retrieval quality with the
   model being evaluated in M5 and M6.
-- **Larger cross-encoders** (`bge-reranker-base`, `bge-reranker-v2-m3`): measured
-  in M4; see the README for whether they're worth it here.
+- **Larger cross-encoders** (`bge-reranker-base`, `bge-reranker-v2-m3`) and
+  `mxbai-rerank-xsmall-v1`: measured above. Not worth their cost here.
 - **ColBERT-style late interaction:** a middle ground in cost, but a separate
   index and library.
 

@@ -18,12 +18,12 @@ A retrieval-augmented generation (RAG) system that answers questions over docume
 Requires [uv](https://docs.astral.sh/uv/), which installs the right Python version for you.
 
 ```bash
-uv sync                                   # install dependencies (CPU-only PyTorch)
+uv sync                                   # install dependencies (PyTorch with CUDA support)
 uv run rag ingest tests/fixtures/docs     # load, chunk and embed the sample documents
 uv run rag ask "how do I remove a widget?" --explain
 ```
 
-The first `ingest` downloads the embedding model (about 130 MB) from Hugging Face. After that everything runs offline, and re-running `ingest` skips unchanged files and chunks.
+The first run downloads the embedding model (about 130 MB) and the reranker (about 90 MB) from Hugging Face. After that everything runs offline, and re-running `ingest` skips unchanged files and chunks. Models run on an NVIDIA GPU when one is usable and on the CPU otherwise (`[compute] device` in `rag.toml`). On Linux the install is about 5.6 GB, because PyTorch includes the CUDA libraries.
 
 `ask` shows the chunks most relevant to the question. Choose how they're found with `--mode`:
 
@@ -33,7 +33,9 @@ The first `ingest` downloads the embedding model (about 130 MB) from Hugging Fac
 | `bm25` | Keyword matching with BM25 | Exact terms, names, codes (`WIDGET_HOME`) |
 | `hybrid` (default) | Both, merged with reciprocal rank fusion | Usually the best of both |
 
-`--explain` adds each chunk's score, its full text and, in hybrid mode, the rank each retriever gave it. `-k` sets how many chunks to return.
+By default `ask` also **reranks**: a cross-encoder re-scores the top 30 candidates and keeps the best k. `--no-rerank` turns it off.
+
+`--explain` adds each chunk's score, its full text, the rank the first stage gave it before reranking, and in hybrid mode the rank each retriever gave it. `-k` sets how many chunks to return.
 
 The index lives in `index/`: chunks in `chunks.jsonl` (each with a stable ID such as `guide.md#1`, its source file, heading path and character offsets), and vectors in `vectors.npy` with the embedding model recorded in `vectors.json`. Settings live in [`rag.toml`](rag.toml), and every setting can be overridden by a flag (see `uv run rag ask --help`). Add `--verbose` to see how long each stage takes.
 
@@ -49,22 +51,48 @@ uv run rag review                       # check labels by hand, one question at 
 
 Each `eval` run is saved to `runs/` with its settings, git commit and timestamp, so runs can be compared.
 
-Results without reranking (49 answerable questions):
+Results on 49 answerable questions, with and without reranking the top 30 candidates (`cross-encoder/ms-marco-MiniLM-L6-v2`). Both models ran on an NVIDIA RTX 2070 SUPER.
 
 | Mode | recall@1 | recall@3 | recall@5 | recall@10 | MRR | nDCG@10 | ms/query |
 | :- | -: | -: | -: | -: | -: | -: | -: |
-| vector | 0.551 | 0.796 | 0.845 | 0.905 | 0.829 | 0.818 | 19 |
+| vector | 0.551 | 0.796 | 0.845 | 0.905 | 0.829 | 0.818 | 8 |
+| vector + rerank | 0.660 | 0.806 | 0.879 | 0.905 | 0.923 | 0.866 | 67 |
 | bm25 | 0.554 | 0.743 | 0.816 | 0.861 | 0.803 | 0.787 | 1 |
-| **hybrid** | **0.585** | **0.811** | **0.850** | **0.918** | **0.839** | **0.844** | 22 |
+| bm25 + rerank | 0.660 | 0.793 | 0.845 | 0.867 | 0.911 | 0.850 | 61 |
+| hybrid | 0.585 | 0.811 | 0.850 | 0.918 | 0.839 | 0.844 | 9 |
+| **hybrid + rerank** | **0.670** | **0.823** | **0.879** | **0.929** | **0.932** | **0.884** | 69 |
 
-- **Hybrid is best on every metric**, though only narrowly: with 49 questions, one question is worth about 0.02.
+- **Reranking helps in every mode.** It adds about +0.09 to +0.11 to MRR: the right chunk moves to first place much more often. Hybrid + rerank is the best combination.
+- **The ceiling is high.** Hybrid's top 30 candidates already contain 96.9% of the relevant chunks, so most remaining misses are ranking problems, not retrieval problems.
+- **Without reranking, hybrid is best**, though narrowly: with 49 questions, one question is worth about 0.02.
 - **Question types differ.**
   - Vector search is best on factual questions (recall@5 1.000 vs 0.875 for BM25).
   - BM25 is best on paraphrases (0.762 vs 0.667).
-  - All three modes find exact keywords (0.964).
-  - Answers spread over several chunks are hardest (0.59–0.74).
-- **Putting the heading path in front of each chunk helps a little.** Turning it off lowers hybrid nDCG@10 from 0.844 to 0.808 and recall@10 from 0.918 to 0.881.
+  - All modes find exact keywords, and reranking lifts all three to 1.000.
+  - Answers spread over several chunks are hardest (0.59–0.77).
+- **Putting the heading path in front of each chunk helps a little.** Turning it off lowers hybrid nDCG@10 from 0.844 to 0.808 (without reranking).
 - **Caveat:** labels were completed by looking at what these retrievers found, which can favour them. The hand review also looked at the top unlabelled results to correct for that.
+
+### Which reranker?
+
+Four cross-encoders, each reranking the top 30 hybrid candidates on the GPU:
+
+| Reranker | Parameters | Peak GPU memory | MRR | nDCG@10 | recall@5 | recall@10 | Added ms/query |
+| :- | -: | -: | -: | -: | -: | -: | -: |
+| none (hybrid only) | | | 0.839 | 0.844 | 0.850 | 0.918 | |
+| **`cross-encoder/ms-marco-MiniLM-L6-v2`** (default) | 23M | 216 MiB | **0.932** | 0.884 | 0.879 | 0.929 | **+61** |
+| `mixedbread-ai/mxbai-rerank-xsmall-v1` | 71M | 363 MiB | 0.916 | **0.892** | 0.886 | 0.932 | +90 |
+| `BAAI/bge-reranker-base` | 278M | 1,327 MiB | 0.884 | 0.851 | 0.872 | 0.898 | +386 |
+| `BAAI/bge-reranker-v2-m3` | 568M | 2,520 MiB | 0.915 | 0.891 | **0.903** | **0.949** | +1,234 |
+
+**Conclusion: the bigger models aren't worth it on this corpus.**
+
+- **The smallest model has the best MRR** at the lowest cost.
+- **The largest model, `bge-reranker-v2-m3`, is 20× slower** (1.2 s per query). It buys about +0.02 in recall and +0.007 in nDCG@10 over MiniLM, which is one question, and it ranks the right chunk first *less* often.
+- **`bge-reranker-base` is the weakest of the four.** It even lowers recall@10 below no reranking at all.
+- **`mxbai-rerank-xsmall` is a close alternative** with the best nDCG@10.
+
+All four fit easily in 8 GB, so the choice is about speed, not memory. MiniLM stays the default.
 
 ## Development
 
