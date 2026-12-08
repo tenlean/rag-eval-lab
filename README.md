@@ -39,28 +39,32 @@ The index lives in `index/`: chunks in `chunks.jsonl` (each with a stable ID suc
 
 ## Evaluation
 
-The evaluation set is 60 questions about the [uv documentation](data/README.md): 48 answerable ones, labelled with every chunk that contains the answer, and 12 that the docs can't answer.
+The evaluation set is 60 questions about the [uv documentation](data/README.md): 49 answerable ones, labelled with every chunk that contains the answer, and 11 that the docs can't answer. Questions were drafted with an LLM, and every label was then checked by hand.
 
 ```bash
 uv run rag ingest data/corpus/uv-docs   # index the corpus (803 chunks)
 uv run rag eval                         # recall@k, MRR and nDCG@10 for each retrieval mode
-uv run rag review                       # check the labels by hand, one question at a time
+uv run rag review                       # check labels by hand, one question at a time
 ```
 
 Each `eval` run is saved to `runs/` with its settings, git commit and timestamp, so runs can be compared.
 
-First results, without reranking (48 answerable questions; the labels haven't all been checked by hand yet, so treat these as provisional):
+Results without reranking (49 answerable questions):
 
 | Mode | recall@1 | recall@3 | recall@5 | recall@10 | MRR | nDCG@10 | ms/query |
 | :- | -: | -: | -: | -: | -: | -: | -: |
-| vector | 0.552 | 0.788 | 0.845 | 0.903 | 0.828 | 0.817 | 18 |
-| bm25 | 0.552 | 0.741 | 0.812 | 0.858 | 0.799 | 0.785 | 1 |
-| **hybrid** | **0.587** | **0.804** | **0.847** | **0.917** | **0.836** | **0.842** | 19 |
+| vector | 0.551 | 0.796 | 0.845 | 0.905 | 0.829 | 0.818 | 19 |
+| bm25 | 0.554 | 0.743 | 0.816 | 0.861 | 0.803 | 0.787 | 1 |
+| **hybrid** | **0.585** | **0.811** | **0.850** | **0.918** | **0.839** | **0.844** | 22 |
 
-- **Hybrid is best on every metric**, though only narrowly: with 48 questions, one question is worth about 0.02.
-- **Question types differ.** Vector search is best on factual questions (recall@5 1.000 vs 0.875 for BM25), BM25 on paraphrases (0.762 vs 0.667), and all three modes find exact keywords (0.96–0.98). Answers spread over several chunks are hardest (0.54–0.71).
-- **Putting the heading path in front of each chunk helps a little.** Turning it off lowers hybrid nDCG@10 from 0.842 to 0.814 and recall@10 from 0.917 to 0.889.
-- **Caveat:** labels were completed by looking at what these retrievers found, which can favour them. The `rag review` pass shows unlabelled results to correct for that.
+- **Hybrid is best on every metric**, though only narrowly: with 49 questions, one question is worth about 0.02.
+- **Question types differ.**
+  - Vector search is best on factual questions (recall@5 1.000 vs 0.875 for BM25).
+  - BM25 is best on paraphrases (0.762 vs 0.667).
+  - All three modes find exact keywords (0.964).
+  - Answers spread over several chunks are hardest (0.59–0.74).
+- **Putting the heading path in front of each chunk helps a little.** Turning it off lowers hybrid nDCG@10 from 0.844 to 0.808 and recall@10 from 0.918 to 0.881.
+- **Caveat:** labels were completed by looking at what these retrievers found, which can favour them. The hand review also looked at the top unlabelled results to correct for that.
 
 ## Development
 

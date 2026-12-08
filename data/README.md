@@ -37,10 +37,10 @@ With the default chunk settings (1,000 characters, 150 overlap) this gives 803 c
 | `keyword` | 14 | Hinges on an exact term: a flag, environment variable or file name |
 | `paraphrase` | 14 | Asked in different words from the docs |
 | `factual` | 12 | A direct question about one passage, in the docs' own words |
-| `multi_chunk` | 8 | The answer is spread over two or more chunks |
-| `unanswerable` | 12 | The docs don't contain the answer (R7.3) |
+| `multi_chunk` | 9 | The answer is spread over two or more chunks |
+| `unanswerable` | 11 | The docs don't contain the answer (R7.3) |
 
-Each answerable question lists **every** chunk that contains the answer, or part of it, so 48 answerable questions carry 80 labels. A chunk that answers the question but isn't labelled would wrongly count as a retrieval miss.
+Each answerable question lists **every** chunk that contains the answer, or part of it, so 49 answerable questions carry 80 labels. A chunk that answers the question but isn't labelled would wrongly count as a retrieval miss.
 
 Unanswerable questions are plausible uv questions that these docs don't answer: none of their key terms appear in the corpus, or they appear only in an unrelated context. Their reference answer is "Not found in the documents."
 
@@ -48,4 +48,9 @@ Unanswerable questions are plausible uv questions that these docs don't answer: 
 
 1. **Drafted with an LLM.** The questions, labels and reference answers were drafted by Claude, an AI model, working from the chunked corpus text. Each label was read against its chunk's full text.
 2. **Searched for missing labels.** For every answerable question, the top 5 results from both vector and BM25 search were read, and any chunk that also contained the answer was added (24 labels added to 16 questions). Unanswerable questions were checked by searching the whole corpus for their key terms.
-3. **Checked by hand.** Every question must then be checked by a person with `uv run rag review`, which shows the question, its reference answer, the full text of each labelled chunk, and the top unlabelled results. The `checked` field records which questions have been reviewed, and `rag eval` reports the count. Results from questions that haven't been checked yet should be treated as provisional.
+3. **Checked by hand.** A person checked every question against the full text of each labelled chunk and the top 5 unlabelled results, which is what `uv run rag review` shows. All 60 are marked `"checked": true`. The review changed 5 questions:
+   - **Removed a label** that didn't contain the answer: q007 and q019.
+   - **Rewrote the reference answer** to match the docs: q021 and q025.
+   - **Converted q050 from unanswerable to answerable.** The docs do cover it, so it was reworded to ask about publishing attestations and labelled with the two chunks that answer it. The step-2 corpus search had matched those chunks, but they were overlooked.
+
+   To re-check after changing labels, run `uv run rag review`. It starts at the first question whose `checked` is false, so set that field back to false on any question you edit by hand.
