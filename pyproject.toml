@@ -9,6 +9,7 @@ requires-python = ">=3.12"
 dependencies = [
     "anthropic>=2.18.0",
     "beautifulsoup4>=4.15.0",
+    "httpx>=0.29.0",
     "markdown-it-py>=4.3.0",
     "numpy>=2.5.5",
     "ollama>=0.6.5",

@@ -187,6 +187,9 @@ class OllamaSettings(BaseModel):
     think: bool = False
     """Let models that can reason before answering (such as qwen3) do so: often
     better answers, but several times slower."""
+    context_tokens: int = Field(default=8192, gt=0)
+    """The context window Ollama allocates. Ollama silently drops the start of a
+    prompt that doesn't fit, so this must cover the prompt plus the answer."""
 
 
 class TokenPrices(BaseModel):
