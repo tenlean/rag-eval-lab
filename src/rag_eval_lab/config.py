@@ -159,6 +159,65 @@ class RerankSettings(BaseModel):
         return self
 
 
+ProviderName = Literal["anthropic", "ollama"]
+
+
+class GenerationSettings(BaseModel):
+    """Which model provider writes answers (R6, R11.2).
+
+    The model itself is set in the provider's own section, so switching provider
+    with `--provider` also switches to that provider's model.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    provider: ProviderName = "ollama"
+    max_tokens: int = Field(default=4096, gt=0)
+    """The most tokens the model may generate per answer, thinking included."""
+    timeout_seconds: float = Field(default=120, gt=0)
+
+
+class OllamaSettings(BaseModel):
+    """A local model served by Ollama. The server address comes from OLLAMA_HOST,
+    or Ollama's default (http://localhost:11434) when it isn't set."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    model: str = Field(min_length=1)
+    think: bool = False
+    """Let models that can reason before answering (such as qwen3) do so: often
+    better answers, but several times slower."""
+
+
+class TokenPrices(BaseModel):
+    """US dollars per million tokens."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    input: float = Field(ge=0)
+    output: float = Field(ge=0)
+    cache_write: float = Field(ge=0)
+    cache_read: float = Field(ge=0)
+
+
+Effort = Literal["low", "medium", "high", "xhigh", "max"]
+
+
+class AnthropicSettings(BaseModel):
+    """Claude, through the Anthropic API. The key comes from ANTHROPIC_API_KEY."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    model: str = Field(min_length=1)
+    effort: Effort = "low"
+    """How much the model thinks before answering; higher costs more and takes longer."""
+    fallbacks: bool = True
+    """If Claude's safety classifiers decline a request, let the API retry it on
+    a model Anthropic picks, instead of returning the refusal."""
+    prices: dict[str, TokenPrices] = {}
+    """Per model name. A call to a model without prices has an unknown cost."""
+
+
 class Settings(BaseModel):
     """All settings for a run."""
 
@@ -172,6 +231,9 @@ class Settings(BaseModel):
     retrieval: RetrievalSettings = RetrievalSettings()
     rerank: RerankSettings = RerankSettings()
     eval: EvalSettings = EvalSettings()
+    generation: GenerationSettings = GenerationSettings()
+    ollama: OllamaSettings | None = None
+    anthropic: AnthropicSettings | None = None
 
     @model_validator(mode="after")
     def enough_rerank_candidates(self) -> Self:
