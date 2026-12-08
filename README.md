@@ -15,17 +15,55 @@ A retrieval-augmented generation (RAG) system that answers questions over docume
 
 ## Quick start
 
-Requires [uv](https://docs.astral.sh/uv/), which installs the right Python version for you.
+Requires [uv](https://docs.astral.sh/uv/), which installs the right Python version for you, and, to generate answers for free, [Ollama](https://ollama.com/download) with a local model.
 
 ```bash
 uv sync                                   # install dependencies (PyTorch with CUDA support)
+ollama pull qwen3:8b                      # the default local model (about 5 GB)
 uv run rag ingest tests/fixtures/docs     # load, chunk and embed the sample documents
-uv run rag ask "how do I remove a widget?" --explain
+uv run rag ask "how do I remove a widget?"
 ```
 
 The first run downloads the embedding model (about 130 MB) and the reranker (about 90 MB) from Hugging Face. After that everything runs offline, and re-running `ingest` skips unchanged files and chunks. Models run on an NVIDIA GPU when one is usable and on the CPU otherwise (`[compute] device` in `rag.toml`). On Linux the install is about 5.6 GB, because PyTorch includes the CUDA libraries.
 
-`ask` shows the chunks most relevant to the question. Choose how they're found with `--mode`:
+### Asking questions
+
+`ask` finds the most relevant chunks, then has a model answer **using only those chunks**, citing each one inline:
+
+```text
+$ uv run rag ask "How do I upgrade uv itself to the latest version?"
+To upgrade uv itself to the latest version, use the command $ uv self update. [...] If you
+installed uv via a package manager, use the package manager's upgrade method instead, such as
+$ pip install --upgrade uv [c:getting-started/installation.md#11].
+
+Sources:
+  [c:getting-started/installation.md#11] Installing uv > Upgrading uv
+
+qwen3:8b via ollama | 1,268 tokens in, 85 out | 10.9 s | $0.0000
+```
+
+If the chunks don't contain the answer, it says so instead of guessing:
+
+```text
+$ uv run rag ask "How do I install uv with Nix?"
+Not found in the documents.
+The documents do not cover how to install uv with Nix.
+```
+
+Every citation is checked: an answer that cites a chunk it was never given, or cites nothing, gets a warning. `--json` prints the full record of an answer: the chunks the model saw, the provider, model, tokens, latency and cost.
+
+**Choosing a model.** Answers come from a local model through Ollama (`qwen3:8b`, free) or from Claude (`claude-sonnet-5-5`), set in `rag.toml` or per question:
+
+```bash
+uv run rag ask "..." --provider anthropic                 # needs ANTHROPIC_API_KEY (see .env.example)
+uv run rag ask "..." --provider ollama --model llama3.1:8b
+```
+
+If a provider isn't ready, `ask` says what to do: start Ollama, pull the model, or set the API key.
+
+### Retrieval options
+
+Choose how chunks are found with `--mode`:
 
 | Mode | How it ranks chunks | Good at |
 | :- | :- | :- |
@@ -35,7 +73,7 @@ The first run downloads the embedding model (about 130 MB) and the reranker (abo
 
 By default `ask` also **reranks**: a cross-encoder re-scores the top 30 candidates and keeps the best k. `--no-rerank` turns it off.
 
-`--explain` adds each chunk's score, its full text, the rank the first stage gave it before reranking, and in hybrid mode the rank each retriever gave it. `-k` sets how many chunks to return.
+`--explain` shows the retrieved chunks before the answer: each chunk's score, its full text, the rank the first stage gave it before reranking, and in hybrid mode the rank each retriever gave it. `-k` sets how many chunks the model gets. `--retrieve-only` shows the chunks without calling a model.
 
 The index lives in `index/`: chunks in `chunks.jsonl` (each with a stable ID such as `guide.md#1`, its source file, heading path and character offsets), and vectors in `vectors.npy` with the embedding model recorded in `vectors.json`. Settings live in [`rag.toml`](rag.toml), and every setting can be overridden by a flag (see `uv run rag ask --help`). Add `--verbose` to see how long each stage takes.
 
