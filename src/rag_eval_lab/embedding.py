@@ -11,6 +11,7 @@ import numpy as np
 import numpy.typing as npt
 
 from rag_eval_lab.config import EmbeddingSettings
+from rag_eval_lab.hub import ModelLoadError, load_cache_first
 
 if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
@@ -95,30 +96,14 @@ class SentenceTransformerEmbedder:
 
 
 def _load_model(model: str, device: str) -> "SentenceTransformer":
-    """Load a model from the local cache, downloading it only if it isn't there.
-
-    Trying the cache first means queries never wait on, or need, the network
-    once the model has been downloaded.
-    """
     # Imported here because loading PyTorch takes seconds; commands that never
     # embed (such as `rag --help` or BM25-only search) stay fast.
     from sentence_transformers import SentenceTransformer
-    from transformers.utils import logging as transformers_logging
 
-    # Hide the "Loading weights" bar; transformers ships this function without type hints.
-    transformers_logging.disable_progress_bar()  # type: ignore[no-untyped-call]
     try:
-        return SentenceTransformer(model, device=device, local_files_only=True)
-    except OSError:
-        pass  # not cached yet
-    try:
-        return SentenceTransformer(model, device=device)
-    except OSError as error:
-        raise EmbeddingError(
-            f"Could not load embedding model {model!r}. The first run downloads it "
-            f"from Hugging Face, so check your internet connection and the model "
-            f"name in rag.toml. ({error})"
-        ) from error
+        return load_cache_first(SentenceTransformer, model, device, "embedding")
+    except ModelLoadError as error:
+        raise EmbeddingError(str(error)) from error
 
 
 def create_embedder(settings: EmbeddingSettings, device: str = "cpu") -> Embedder:
