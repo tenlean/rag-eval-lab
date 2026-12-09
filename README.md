@@ -2,6 +2,8 @@
 
 A retrieval-augmented generation (RAG) system that answers questions over documents with citations, measures retrieval quality with and without reranking, and shows exactly where and why it fails.
 
+**Project site:** [tenlean.github.io/rag-eval-lab](https://tenlean.github.io/rag-eval-lab/), with the example failure report and the worked failure examples.
+
 > **Status:** every milestone in [SPEC.md](SPEC.md) is built. The numbers below come from local models on one 8 GB GPU; no paid API was used.
 
 **Results at a glance**, on 60 hand-checked questions about the uv documentation (49 answerable, 11 not):
