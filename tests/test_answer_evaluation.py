@@ -18,6 +18,7 @@ from rag_eval_lab.dataset import ChunkLabel, DatasetMeta, EvalDataset, EvalQuest
 from rag_eval_lab.models import Chunk
 from rag_eval_lab.providers.base import ModelRefusedError, ProviderUnavailableError
 from rag_eval_lab.retrieval import Hit, RetrievalResult
+from rag_eval_lab.summary import format_answers
 
 META = DatasetMeta(
     name="test", version=1, corpus="test", corpus_dir="x", chunking=ChunkingSettings()
@@ -304,3 +305,14 @@ def test_progress_is_reported_after_each_question() -> None:
 
     assert seen[0] == (1, 9, "q1")
     assert seen[-1] == (9, 9, "q9")
+
+
+def test_summary_lists_failed_question_ids_by_type_and_unanswered_questions() -> None:
+    """R9.1: the terminal summary names each failed question under its type."""
+    lines = format_answers(evaluate())
+
+    assert "Failures: 6 of 9 questions (2 passed, 1 not answered):" in lines
+    assert "ranking_miss        1  q2" in lines
+    assert "unsupported_claim   1  q7" in lines
+    assert any(line.startswith("Not answered, q8: The model's reply wasn't") for line in lines)
+    assert "Faithfulness judged by judge-model via ollama." in lines

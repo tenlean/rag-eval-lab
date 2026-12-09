@@ -50,23 +50,24 @@ def format_answers(result: AnswerEvalResult) -> list[str]:
     if summary.uncited_answers:
         cited += f"; {summary.uncited_answers} answer(s) cite nothing"
     rows = [
-        ["answered", str(summary.answered), ""],
-        ["said not found", str(summary.abstained), ""],
-        ["citation validity", _score(summary.citation_validity), f"({cited})"],
-        ["faithfulness", _score(summary.faithfulness), f"({summary.judged_answers} judged)"],
-        ["abstention precision", _score(summary.abstention_precision), ""],
-        ["abstention recall", _score(summary.abstention_recall), ""],
+        ("answered", str(summary.answered), ""),
+        ("said not found", str(summary.abstained), ""),
+        ("citation validity", _score(summary.citation_validity), f"({cited})"),
+        ("faithfulness", _score(summary.faithfulness), f"({summary.judged_answers} judged)"),
+        ("abstention precision", _score(summary.abstention_precision), ""),
+        ("abstention recall", _score(summary.abstention_recall), ""),
     ]
-    lines += [line.rstrip() for line in _table(["metric", "value", ""], rows)[1:]]
+    lines += [f"{name:<21}{value:>6}  {note}".rstrip() for name, value, note in rows]
 
-    lines += ["", f"Failures: {summary.failed} of {summary.questions} questions "
-              f"({summary.passed} passed):"]  # fmt: skip
+    outcome = f"{summary.passed} passed"
+    if summary.errors:
+        outcome += f", {summary.errors} not answered"
+    lines += ["", f"Failures: {summary.failed} of {summary.questions} questions ({outcome}):"]
     by_type = _ids_by_failure(result.questions)
-    rows = [
-        [failure, str(summary.failures[failure]), ", ".join(by_type[failure])]
+    lines += [
+        f"{failure:<18}{summary.failures[failure]:>3}  {', '.join(by_type[failure])}".rstrip()
         for failure in FAILURE_TYPES
     ]
-    lines += [line.rstrip() for line in _table(["type", "n", ""], rows)[1:]]
     lines += _error_lines(result.questions)
 
     lines += ["", *cost_lines(result)]
