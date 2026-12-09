@@ -5,6 +5,11 @@ retrieval, optional reranking, the top k chunks to the answer model. The judge
 then checks the answer's claims against the chunks it cites, and the question
 gets a failure type, or passes.
 
+This runs in two passes: every question is answered first, then every answer
+is judged. Two local models that don't fit on the GPU together are then each
+loaded once, instead of being swapped for every question (see
+docs/decisions/018-two-pass-evaluation.md).
+
 The first stage always fetches `candidates` results (N), even without
 reranking, so "a labelled chunk was retrieved but ranked below the cut-off"
 (ranking_miss) means the same thing with reranking on or off.
@@ -14,15 +19,16 @@ refusal, a timeout) is recorded with its error and the run goes on; such
 questions are counted, but left out of the metrics. If the provider itself is
 unavailable, the run stops.
 
-Both models are reset before the first question and their temperature and
-seed are recorded with the result, so a report says whether rerunning it
-should give the same answers.
+Both models are reset before each pass, and their temperature and seed are
+recorded with the result, so a report says whether rerunning it should give
+the same answers.
 """
 
 import hashlib
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
@@ -173,8 +179,11 @@ class AnswerPipeline:
     reranker: Reranker | None = None
 
 
-ProgressCallback = Callable[[int, int, QuestionOutcome], None]
-"""Called after each question with its 1-based position, the total, and its outcome."""
+Pass = Literal["answer", "judge"]
+
+ProgressCallback = Callable[[Pass, int, int, QuestionOutcome], None]
+"""Called after each question in each pass with the pass, the question's 1-based
+position, the total, and its outcome so far."""
 
 
 def evaluate_answers(
@@ -184,28 +193,34 @@ def evaluate_answers(
     answer_model: ChatModel,
     judge: ChatModel,
     clock: Callable[[], float] = time.perf_counter,
-    on_question: ProgressCallback | None = None,
+    on_progress: ProgressCallback | None = None,
 ) -> AnswerEvalResult:
-    """Answer, judge and classify every question.
+    """Answer every question, then judge and classify every answer.
 
     Raises ProviderUnavailableError if either model's provider stops being available.
     """
     depth = max(pipeline.candidates, pipeline.k)
-    answer_model.reset()
-    judge.reset()
+    total = len(dataset.questions)
     if dataset.questions:
         # Untimed, so loading the retrieval models isn't counted against the first question.
         _final_chunks(
             searcher.retrieve(dataset.questions[0].question, pipeline.mode, depth), pipeline
         )
-    outcomes = []
+
+    _reset(answer_model, judge)
+    answered: list[_Answered] = []
     for position, question in enumerate(dataset.questions, start=1):
-        outcome = _evaluate_question(
-            question, searcher, pipeline, depth, answer_model, judge, clock
-        )
-        outcomes.append(outcome)
-        if on_question is not None:
-            on_question(position, len(dataset.questions), outcome)
+        answered.append(_answer(question, searcher, pipeline, depth, answer_model, clock))
+        if on_progress is not None:
+            on_progress("answer", position, total, answered[-1].outcome)
+
+    _reset(answer_model, judge)
+    outcomes = []
+    for position, item in enumerate(answered, start=1):
+        outcomes.append(_judge(item, depth, judge, clock))
+        if on_progress is not None:
+            on_progress("judge", position, total, outcomes[-1])
+
     return AnswerEvalResult(
         mode=pipeline.mode,
         k=pipeline.k,
@@ -224,15 +239,30 @@ def _model_info(model: ChatModel) -> ModelInfo:
     return ModelInfo(provider=model.provider, model=model.model, sampling=model.sampling)
 
 
-def _evaluate_question(
+def _reset(*models: ChatModel) -> None:
+    """Start a pass with no model loaded: an empty prompt cache, and the GPU free for
+    the model the pass needs."""
+    for model in models:
+        model.reset()
+
+
+@dataclass(frozen=True)
+class _Answered:
+    """A question after the answer pass: its outcome so far (not yet judged or
+    classified), and the text of each chunk the model saw, for the judge."""
+
+    outcome: QuestionOutcome
+    chunk_texts: dict[str, str]
+
+
+def _answer(
     question: EvalQuestion,
     searcher: Searcher,
     pipeline: AnswerPipeline,
     depth: int,
     answer_model: ChatModel,
-    judge: ChatModel,
     clock: Callable[[], float],
-) -> QuestionOutcome:
+) -> _Answered:
     start = clock()
     candidates = searcher.retrieve(question.question, pipeline.mode, depth)
     final = _final_chunks(candidates, pipeline)
@@ -240,55 +270,62 @@ def _evaluate_question(
     relevant = question.relevant_ids
     candidate_ranks = {h.chunk.id: h.rank for h in candidates.hits if h.chunk.id in relevant}
 
-    def outcome(**results: object) -> QuestionOutcome:
-        return QuestionOutcome.model_validate(
-            {
-                "question_id": question.id,
-                "question": question.question,
-                "type": question.type,
-                "relevant": sorted(relevant),
-                "candidate_ranks": candidate_ranks,
-                "retrieved": [_retrieved_chunk(hit) for hit in final.hits],
-                "retrieval_ms": retrieval_ms,
-                **results,
-            }
-        )
-
     start = clock()
+    answer, error = None, None
     try:
         answer = answer_question(question.question, final, answer_model)
     except ProviderUnavailableError:
         raise
-    except (ProviderError, AnswerError) as error:
-        return outcome(
-            answer=None,
-            judgement=None,
-            classification=None,
-            error=str(error),
-            generation_ms=(clock() - start) * 1000,
-            judge_ms=0.0,
-        )
+    except (ProviderError, AnswerError) as failure:
+        error = str(failure)
     generation_ms = (clock() - start) * 1000
+
+    outcome = QuestionOutcome(
+        question_id=question.id,
+        question=question.question,
+        type=question.type,
+        relevant=sorted(relevant),
+        candidate_ranks=candidate_ranks,
+        retrieved=[_retrieved_chunk(hit) for hit in final.hits],
+        answer=answer,
+        judgement=None,
+        classification=None,
+        error=error,
+        retrieval_ms=retrieval_ms,
+        generation_ms=generation_ms,
+        judge_ms=0.0,
+    )
+    return _Answered(outcome, {hit.chunk.id: hit.chunk.text for hit in final.hits})
+
+
+def _judge(
+    item: _Answered, depth: int, judge: ChatModel, clock: Callable[[], float]
+) -> QuestionOutcome:
+    """Judge the answer if it makes claims, then classify the question."""
+    outcome, answer = item.outcome, item.outcome.answer
+    if answer is None:
+        return outcome
 
     judgement, judge_error = None, None
     start = clock()
     if answer.status == "answered":
-        texts = {hit.chunk.id: hit.chunk.text for hit in final.hits}
         try:
-            judgement = judge_answer(answer, texts, judge)
+            judgement = judge_answer(answer, item.chunk_texts, judge)
         except ProviderUnavailableError:
             raise
         except (ProviderError, JudgeError) as error:
             judge_error = str(error)
     judge_ms = (clock() - start) * 1000
 
-    return outcome(
-        answer=answer,
-        judgement=judgement,
-        classification=classify(relevant, candidate_ranks, depth, answer, judgement),
-        judge_error=judge_error,
-        generation_ms=generation_ms,
-        judge_ms=judge_ms,
+    relevant = set(outcome.relevant)
+    classification = classify(relevant, outcome.candidate_ranks, depth, answer, judgement)
+    return outcome.model_copy(
+        update={
+            "judgement": judgement,
+            "classification": classification,
+            "judge_error": judge_error,
+            "judge_ms": judge_ms,
+        }
     )
 
 

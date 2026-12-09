@@ -7,7 +7,12 @@ from typing import Annotated, Any, NoReturn
 import typer
 
 from rag_eval_lab import __version__
-from rag_eval_lab.answer_evaluation import AnswerPipeline, QuestionOutcome, evaluate_answers
+from rag_eval_lab.answer_evaluation import (
+    AnswerPipeline,
+    Pass,
+    QuestionOutcome,
+    evaluate_answers,
+)
 from rag_eval_lab.answering import NOT_FOUND_TEXT, Answer, AnswerError, answer_question
 from rag_eval_lab.config import (
     DEFAULT_CONFIG_PATH,
@@ -383,7 +388,7 @@ def _evaluate(
             )
             with timed("evaluate_answers"):
                 answers = evaluate_answers(
-                    loaded, index, pipeline, answer_model, judge, on_question=_print_progress
+                    loaded, index, pipeline, answer_model, judge, on_progress=_print_progress
                 )
     except (
         DatasetError,
@@ -399,16 +404,21 @@ def _evaluate(
     return RunResult(run=info, modes=modes, answers=answers)
 
 
-def _print_progress(position: int, total: int, outcome: QuestionOutcome) -> None:
+def _print_progress(stage: Pass, position: int, total: int, outcome: QuestionOutcome) -> None:
+    """e.g. "  answer [3/60] q003 answered (4.1 s)", then "  judge [3/60] q003 passed (6.2 s)"."""
     if outcome.error is not None:
         status = "not answered (error)"
+    elif stage == "answer":
+        status = outcome.answer.status.replace("_", " ") if outcome.answer else "?"
     elif outcome.classification is not None and outcome.classification.failure is not None:
         status = outcome.classification.failure
     else:
         status = "passed"
+    seconds = (
+        outcome.retrieval_ms + outcome.generation_ms if stage == "answer" else outcome.judge_ms
+    )
     typer.echo(
-        f"  [{position}/{total}] {outcome.question_id} {status} "
-        f"({outcome.latency_ms / 1000:.1f} s)",
+        f"  {stage} [{position}/{total}] {outcome.question_id} {status} ({seconds / 1000:.1f} s)",
         err=True,
     )
 

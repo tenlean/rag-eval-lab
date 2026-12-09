@@ -656,7 +656,8 @@ def test_eval_answers_judges_and_classifies_every_question(
     for failure in ("retrieval_miss", "ranking_miss", "unsupported_claim"):
         assert any(line.startswith(f"{failure} ") for line in out.splitlines())
     assert "Cost: $0.0000" in out
-    assert "[1/1] q1 passed" in result.stderr
+    assert "answer [1/1] q1 answered" in result.stderr
+    assert "judge [1/1] q1 passed" in result.stderr
     [run_file] = (evaluating.parent / "runs").glob("*.json")
     saved = json.loads(run_file.read_text())
     assert saved["answers"]["judge"]["model"] == "judge-model"
@@ -678,7 +679,8 @@ def test_eval_names_the_failure_type_of_each_failed_question(
     assert any(
         line.split()[:3] == ["false_abstain", "1", "q1"] for line in result.stdout.splitlines()
     )
-    assert "[1/1] q1 false_abstain" in result.stderr
+    assert "answer [1/1] q1 not found" in result.stderr
+    assert "judge [1/1] q1 false_abstain" in result.stderr
 
 
 def test_eval_warns_when_the_judge_also_wrote_the_answers(
