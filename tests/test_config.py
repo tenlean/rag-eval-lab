@@ -123,3 +123,72 @@ def test_unknown_provider_is_rejected(tmp_path: Path) -> None:
 
     with pytest.raises(ConfigError, match="provider"):
         load_settings(path)
+
+
+def test_judge_has_its_own_provider_and_model(tmp_path: Path) -> None:
+    """R11.4: the judge is configured apart from the answer model."""
+    path = write_config(
+        tmp_path,
+        '[embedding]\nmodel = "some/model"\n'
+        '[generation]\nprovider = "anthropic"\n'
+        '[judge]\nprovider = "ollama"\nmodel = "judge-model"\n',
+    )
+
+    judge = load_settings(path).judge
+
+    assert judge is not None
+    assert (judge.provider, judge.model) == ("ollama", "judge-model")
+
+
+def test_extends_takes_settings_from_another_file_and_changes_some(tmp_path: Path) -> None:
+    """A variant config names only what differs; tables merge key by key."""
+    write_config(
+        tmp_path,
+        '[embedding]\nmodel = "some/model"\n'
+        '[rerank]\nenabled = true\nmodel = "some/reranker"\ncandidates = 40\n',
+    )
+    variants = tmp_path / "configs"
+    variants.mkdir()
+    variant = variants / "no-rerank.toml"
+    variant.write_text('extends = "../rag.toml"\n[rerank]\nenabled = false\n', encoding="utf-8")
+
+    settings = load_settings(variant)
+
+    assert settings.embedding.model == "some/model"
+    assert settings.rerank.enabled is False
+    assert (settings.rerank.model, settings.rerank.candidates) == ("some/reranker", 40)
+
+
+def test_extends_can_chain(tmp_path: Path) -> None:
+    write_config(tmp_path, '[embedding]\nmodel = "some/model"\n[retrieval]\nk = 3\n')
+    (tmp_path / "middle.toml").write_text(
+        'extends = "rag.toml"\n[retrieval]\nmode = "bm25"\n', encoding="utf-8"
+    )
+    (tmp_path / "top.toml").write_text(
+        'extends = "middle.toml"\n[retrieval]\nk = 7\n', encoding="utf-8"
+    )
+
+    retrieval = load_settings(tmp_path / "top.toml").retrieval
+
+    assert (retrieval.mode, retrieval.k) == ("bm25", 7)
+
+
+def test_extends_loop_is_a_clear_error(tmp_path: Path) -> None:
+    (tmp_path / "a.toml").write_text('extends = "b.toml"\n', encoding="utf-8")
+    (tmp_path / "b.toml").write_text('extends = "a.toml"\n', encoding="utf-8")
+
+    with pytest.raises(ConfigError, match="in a loop"):
+        load_settings(tmp_path / "a.toml")
+
+
+def test_extends_missing_file_is_a_clear_error(tmp_path: Path) -> None:
+    path = write_config(tmp_path, 'extends = "base.toml"\n')
+
+    with pytest.raises(ConfigError, match=r"not found: .*base\.toml"):
+        load_settings(path)
+
+
+@pytest.mark.parametrize("path", sorted((REPO_ROOT / "configs").glob("*.toml")), ids=str)
+def test_example_configs_are_valid(path: Path) -> None:
+    """The variant configs in configs/ must keep loading as rag.toml changes."""
+    load_settings(path)

@@ -3,6 +3,10 @@
 All configuration lives in one TOML file (N2). Each section maps to a Pydantic
 model, so a typo or an invalid value fails loudly at startup instead of
 silently falling back to a default.
+
+A file can start with `extends = "<path>"` to take every setting from another
+file and change only a few, e.g. a variant of rag.toml with reranking off
+(see docs/decisions/015-comparing-configurations.md).
 """
 
 import tomllib
@@ -221,6 +225,18 @@ class AnthropicSettings(BaseModel):
     """Per model name. A call to a model without prices has an unknown cost."""
 
 
+class JudgeSettings(BaseModel):
+    """The model that checks whether answers are supported by their citations
+    (R8.2). It is set apart from the answer model, so the same judge can score
+    different answer models (R11.4). Its other settings, such as Ollama's
+    context size or Claude's prices, come from the provider's own section."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    provider: ProviderName = "ollama"
+    model: str = Field(min_length=1)
+
+
 class Settings(BaseModel):
     """All settings for a run."""
 
@@ -237,6 +253,7 @@ class Settings(BaseModel):
     generation: GenerationSettings = GenerationSettings()
     ollama: OllamaSettings | None = None
     anthropic: AnthropicSettings | None = None
+    judge: JudgeSettings | None = None
 
     @model_validator(mode="after")
     def enough_rerank_candidates(self) -> Self:
@@ -260,6 +277,22 @@ def load_settings(
     `overrides` is keyed by section, e.g. `{"chunking": {"chunk_size": 500}}`.
     Values that are None are ignored, so unset CLI flags can be passed straight through.
     """
+    raw = _read_config(path, chain=[])
+    merged = _merge_overrides(raw, overrides or {})
+    try:
+        return Settings.model_validate(merged)
+    except ValidationError as error:
+        raise ConfigError(f"Invalid settings in {path}:\n{error}") from error
+
+
+def _read_config(path: Path, chain: list[Path]) -> dict[str, Any]:
+    """The file's settings, on top of those of the file it `extends`, if any.
+
+    `extends` is resolved relative to the file that contains it.
+    """
+    if path.resolve() in chain:
+        cycle = " -> ".join(str(p) for p in [*chain, path.resolve()])
+        raise ConfigError(f"Config files extend each other in a loop: {cycle}")
     if not path.is_file():
         raise ConfigError(f"Config file not found: {path}")
     try:
@@ -268,11 +301,23 @@ def load_settings(
     except tomllib.TOMLDecodeError as error:
         raise ConfigError(f"Could not parse {path}: {error}") from error
 
-    merged = _merge_overrides(raw, overrides or {})
-    try:
-        return Settings.model_validate(merged)
-    except ValidationError as error:
-        raise ConfigError(f"Invalid settings in {path}:\n{error}") from error
+    base = raw.pop("extends", None)
+    if base is None:
+        return raw
+    if not isinstance(base, str):
+        raise ConfigError(f"In {path}, extends must be a path to another config file")
+    return _deep_merge(_read_config(path.parent / base, [*chain, path.resolve()]), raw)
+
+
+def _deep_merge(base: dict[str, Any], changes: dict[str, Any]) -> dict[str, Any]:
+    """`base` with `changes` applied: tables are merged key by key, other values replaced."""
+    merged = dict(base)
+    for key, value in changes.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _deep_merge(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
 
 
 def _merge_overrides(raw: dict[str, Any], overrides: dict[str, dict[str, Any]]) -> dict[str, Any]:
