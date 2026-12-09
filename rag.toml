@@ -69,6 +69,15 @@ ks = [1, 3, 5, 10]
 # Each run writes a results file here (git-ignored).
 runs_dir = "runs"
 
+[eval.sampling]
+# How the answer model and the judge sample during `eval` (not `ask`).
+# Temperature 0 always picks the most likely next token and the seed fixes any
+# randomness left, so rerunning a config gives the same answers and verdicts.
+# Leave a key out to use the model's own default. Claude models accept neither,
+# so they keep their defaults. See docs/decisions/016-repeatable-eval-runs.md.
+temperature = 0.0
+seed = 42
+
 [generation]
 # Who writes answers: "ollama" (a local model, free) or "anthropic" (Claude,
 # needs ANTHROPIC_API_KEY). Each provider's model is set in its own section

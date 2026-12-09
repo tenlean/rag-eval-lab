@@ -118,6 +118,22 @@ class RetrievalSettings(BaseModel):
         return self
 
 
+class Sampling(BaseModel):
+    """How a model picks each next token. None leaves the model's own default.
+
+    `eval` sets both so that a rerun gives the same answers and verdicts, and a
+    difference between two configurations isn't sampling noise (see
+    docs/decisions/016-repeatable-eval-runs.md).
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    temperature: float | None = Field(default=None, ge=0)
+    """0 always picks the most likely token, so the same prompt gives the same reply."""
+    seed: int | None = None
+    """Fixes the random choices left when the temperature is above 0."""
+
+
 class EvalSettings(BaseModel):
     """The labelled evaluation set and how it's used."""
 
@@ -132,6 +148,8 @@ class EvalSettings(BaseModel):
     """The k values for recall@k (R8.1)."""
     runs_dir: Path = Path("runs")
     """Where each eval run's results file is written (git-ignored)."""
+    sampling: Sampling = Sampling()
+    """For the answer model and the judge during `eval` (not `ask`)."""
 
     @model_validator(mode="after")
     def ks_are_positive_and_sorted(self) -> Self:

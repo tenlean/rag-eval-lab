@@ -187,8 +187,33 @@ What the comparison shows:
 
 - **Every unanswerable question was caught** in both configurations (abstention recall 1.000), with no `false_answer`.
 - **Reranking fixes ranking misses (3 → 1), but A has 3 `false_abstain`s where B has none.** In all three, the model had a labelled chunk and still said "not found". In one of them (q046) the reply was actually a partial answer labelled `not_found`.
-- **Some of these differences are noise.** A second run of A gave identical retrieval and the same answered/not-found decision on every question, including the same 3 false abstains. But 30 of the 60 answers were worded differently, and the judge's verdicts moved: `unsupported_claim` went from 7 to 2 and faithfulness from 0.913 to 0.959.
-- **Reading it:** `qwen3:8b` samples at temperature 0.6, both as the answer model and as the judge. So differences in `unsupported_claim` and faithfulness of this size aren't meaningful yet.
+- **This table predates repeatable runs.** It was made at `qwen3:8b`'s default temperature (0.6), before `eval` fixed it. Its faithfulness and `unsupported_claim` differences are within noise: a second run of A moved `unsupported_claim` from 7 to 2. The retrieval, abstention and ranking differences held up in every rerun.
+
+### Repeatable runs
+
+`eval` answers and judges at temperature 0 with a fixed seed, set in `[eval.sampling]` in `rag.toml`, and every report states the sampling used. `ask` keeps the model's own defaults. `eval` also unloads the Ollama model before it starts, because Ollama keeps recent prompts in a cache, and reusing one changes the arithmetic just enough to change some replies, even at temperature 0. See [decision 016](docs/decisions/016-repeatable-eval-runs.md).
+
+The check was four plain `rag eval` runs of the reranking configuration (`rag.toml`):
+
+| Run | How it started | Layers on the GPU | Answers worded differently from run 1 | Failed | Faithfulness |
+| :- | :- | -: | -: | -: | -: |
+| 1 | model not loaded | 32 of 37 | – | 9 | 0.954 |
+| 2 | right after run 1, prompts still cached (no reset yet) | 32 of 37 | 11 | 8 | 0.961 |
+| 3 | model unloaded by `eval` | 33 of 37 | 12 | 8 | 0.961 |
+| 4 | model unloaded by `eval` | 32 of 37 | **0** | 9 | 0.954 |
+
+- **Runs 1 and 4 match exactly:** every answer and every judge verdict is the same. Before the temperature was fixed, two runs had 30 of 60 answers worded differently.
+- **All four runs:**
+  - retrieved the same chunks;
+  - gave the same answered / "not found" decision for every question;
+  - failed the same questions (q017, q041, q006, q027, q046, q011, q030, q034), plus q009 in runs 1 and 4.
+- **Run 3 still differed**, because Ollama put one more layer on the GPU. It splits the model between GPU and CPU according to the memory free at load time, and a different split changes the arithmetic. The table above shows how much that moves the results: one question, and about 0.007 faithfulness.
+
+### Known limitations
+
+- **The judge grades its own answers.** `qwen3:8b` both writes and judges the answers, so it may judge them too kindly, and every report says so. A stronger judge than the answer model, such as a larger local model or Claude (`[judge] provider = "anthropic"`), would make faithfulness more trustworthy. It isn't used here: only one 8B model fits on this machine's 8 GB GPU at a time, and there is no API key.
+- **Runs repeat only on the same setup:** the same model build, Ollama version and GPU, and the same share of the model on the GPU (run 3 above).
+- **Claude runs aren't repeatable.** Claude models accept no temperature or seed, so their reports say "the model's defaults (reruns may differ)".
 
 ## Development
 

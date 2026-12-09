@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from rag_eval_lab.config import ConfigError, load_settings
+from rag_eval_lab.config import ConfigError, Sampling, load_settings
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -138,6 +138,42 @@ def test_judge_has_its_own_provider_and_model(tmp_path: Path) -> None:
 
     assert judge is not None
     assert (judge.provider, judge.model) == ("ollama", "judge-model")
+
+
+def test_eval_sampling_is_configurable(tmp_path: Path) -> None:
+    """R8.4: eval runs can fix the temperature and seed, so a rerun gives the same results."""
+    path = write_config(
+        tmp_path,
+        '[embedding]\nmodel = "some/model"\n[eval.sampling]\ntemperature = 0.0\nseed = 7\n',
+    )
+
+    sampling = load_settings(path).eval.sampling
+
+    assert (sampling.temperature, sampling.seed) == (0.0, 7)
+
+
+def test_eval_sampling_defaults_to_the_models_own(tmp_path: Path) -> None:
+    settings = load_settings(write_config(tmp_path, '[embedding]\nmodel = "some/model"\n'))
+
+    assert settings.eval.sampling == Sampling()
+    assert (Sampling().temperature, Sampling().seed) == (None, None)
+
+
+def test_negative_temperature_is_rejected(tmp_path: Path) -> None:
+    path = write_config(
+        tmp_path, '[embedding]\nmodel = "some/model"\n[eval.sampling]\ntemperature = -0.1\n'
+    )
+
+    with pytest.raises(ConfigError, match="temperature"):
+        load_settings(path)
+
+
+def test_repository_config_makes_eval_repeatable() -> None:
+    """R8.5: the committed rag.toml fixes the temperature and seed for eval runs."""
+    sampling = load_settings(REPO_ROOT / "rag.toml").eval.sampling
+
+    assert sampling.temperature == 0.0
+    assert sampling.seed is not None
 
 
 def test_extends_takes_settings_from_another_file_and_changes_some(tmp_path: Path) -> None:

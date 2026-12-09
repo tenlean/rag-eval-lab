@@ -7,7 +7,7 @@ import httpx
 import ollama
 import pytest
 
-from rag_eval_lab.config import GenerationSettings, OllamaSettings
+from rag_eval_lab.config import GenerationSettings, OllamaSettings, Sampling
 from rag_eval_lab.providers.base import ProviderError, ProviderUnavailableError
 from rag_eval_lab.providers.ollama_provider import OllamaChatModel
 
@@ -23,6 +23,12 @@ class FakeOllamaClient:
         self.response = response or reply('{"answer": "hi"}')
         self.error = error
         self.requests: list[dict[str, Any]] = []
+        self.unloads: list[dict[str, Any]] = []
+
+    def generate(self, **request: Any) -> None:
+        if self.error is not None:
+            raise self.error
+        self.unloads.append(request)
 
     def chat(self, **request: Any) -> ollama.ChatResponse:
         self.requests.append(request)
@@ -41,11 +47,14 @@ def reply(content: str, done_reason: str = "stop") -> ollama.ChatResponse:
     )
 
 
-def make_model(client: FakeOllamaClient, think: bool = False) -> OllamaChatModel:
+def make_model(
+    client: FakeOllamaClient, think: bool = False, sampling: Sampling | None = None
+) -> OllamaChatModel:
     clock = count(start=0.0, step=0.25)  # each call to the clock advances 250 ms
     return OllamaChatModel(
         OllamaSettings(model="qwen3:8b", think=think, context_tokens=4096),
         GenerationSettings(max_tokens=500),
+        sampling,
         client=client,  # type: ignore[arg-type]
         clock=lambda: next(clock),
     )
@@ -66,6 +75,54 @@ def test_complete_sends_prompts_schema_and_limits() -> None:
     assert request["format"] == SCHEMA
     assert request["think"] is True
     assert request["options"] == {"num_ctx": 4096, "num_predict": 500}
+
+
+def test_complete_sends_the_temperature_and_seed_when_set() -> None:
+    """R8.4: eval fixes the temperature and seed, so a rerun gives the same reply."""
+    client = FakeOllamaClient()
+    model = make_model(client, sampling=Sampling(temperature=0.0, seed=42))
+
+    model.complete("s", "u", SCHEMA)
+
+    [request] = client.requests
+    assert request["options"] == {
+        "num_ctx": 4096,
+        "num_predict": 500,
+        "temperature": 0.0,
+        "seed": 42,
+    }
+    assert model.sampling == Sampling(temperature=0.0, seed=42)
+
+
+def test_complete_leaves_the_models_sampling_defaults_when_unset() -> None:
+    client = FakeOllamaClient()
+    model = make_model(client)
+
+    model.complete("s", "u", SCHEMA)
+
+    [request] = client.requests
+    assert "temperature" not in request["options"]
+    assert "seed" not in request["options"]
+    assert model.sampling == Sampling()
+
+
+def test_reset_unloads_the_model_to_empty_the_prompt_cache() -> None:
+    """R8.4: Ollama reuses cached prompts, which can change a reply even at temperature 0,
+    so eval unloads the model before a run."""
+    client = FakeOllamaClient()
+
+    make_model(client).reset()
+
+    assert client.unloads == [{"model": "qwen3:8b", "keep_alive": 0}]
+
+
+def test_reset_leaves_an_unreachable_server_for_the_next_request_to_report() -> None:
+    client = FakeOllamaClient(error=ConnectionError("refused"))
+
+    make_model(client).reset()
+
+    with pytest.raises(ProviderUnavailableError, match="isn't running"):
+        make_model(client).complete("s", "u", SCHEMA)
 
 
 def test_complete_records_tokens_latency_and_zero_cost() -> None:

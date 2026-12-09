@@ -333,9 +333,11 @@ def _compare(configs: tuple[Path, Path], dataset: Path | None) -> None:
 
 
 def _create_eval_models(settings: Settings) -> tuple[ChatModel, ChatModel]:
-    """The answer model and the judge, or exit with a clear message (R11.5)."""
+    """The answer model and the judge, with eval's temperature and seed, or exit with
+    a clear message (R11.5)."""
+    sampling = settings.eval.sampling
     try:
-        return create_chat_model(settings), create_judge_model(settings)
+        return create_chat_model(settings, sampling), create_judge_model(settings, sampling)
     except ProviderError as error:
         _exit_with_error(str(error))
 

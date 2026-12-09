@@ -6,7 +6,7 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from rag_eval_lab.config import ProviderName
+from rag_eval_lab.config import ProviderName, Sampling
 from rag_eval_lab.embedding import Vector, Vectors
 from rag_eval_lab.providers.base import ChatResponse, JsonSchema, ModelCall
 
@@ -79,8 +79,14 @@ class FakeChatModel:
     """Replies with canned text and records every request, like a real ChatModel
     but offline and free."""
 
-    def __init__(self, reply: str = '{"status": "not_found", "answer": "Nothing."}') -> None:
+    def __init__(
+        self,
+        reply: str = '{"status": "not_found", "answer": "Nothing."}',
+        sampling: Sampling | None = None,
+    ) -> None:
         self.reply = reply
+        self._sampling = sampling or Sampling()
+        self.resets = 0
         self.requests: list[tuple[str, str, JsonSchema]] = []
 
     @property
@@ -90,6 +96,13 @@ class FakeChatModel:
     @property
     def model(self) -> str:
         return "fake-chat-model"
+
+    @property
+    def sampling(self) -> Sampling:
+        return self._sampling
+
+    def reset(self) -> None:
+        self.resets += 1
 
     def complete(self, system: str, user: str, schema: JsonSchema) -> ChatResponse:
         self.requests.append((system, user, schema))
@@ -116,11 +129,14 @@ class ScriptedChatModel:
         replies: dict[str, str | Exception],
         model: str = "scripted-model",
         cost_usd: float | None = 0.0,
+        sampling: Sampling | None = None,
     ) -> None:
         self.replies = replies
         self._model = model
         self.cost_usd = cost_usd
+        self._sampling = sampling or Sampling()
         self.requests: list[str] = []
+        self.resets = 0
 
     @property
     def provider(self) -> ProviderName:
@@ -129,6 +145,13 @@ class ScriptedChatModel:
     @property
     def model(self) -> str:
         return self._model
+
+    @property
+    def sampling(self) -> Sampling:
+        return self._sampling
+
+    def reset(self) -> None:
+        self.resets += 1
 
     def complete(self, system: str, user: str, schema: JsonSchema) -> ChatResponse:
         self.requests.append(user)
