@@ -887,3 +887,43 @@ def test_repository_claude_variant_switches_only_the_answer_provider() -> None:
     assert claude.generation.provider == "anthropic"
     assert claude.judge == base.judge
     assert claude.model_dump(exclude={"generation"}) == base.model_dump(exclude={"generation"})
+
+
+def test_report_builds_a_page_from_an_eval_run(
+    evaluating: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M7 acceptance check (R9.2): `report` builds the HTML page from a results file."""
+    fake_eval_models(monkeypatch, json.dumps({"status": "not_found", "answer": "Not covered."}))
+    eval_with_answers(evaluating)
+    [run_file] = (evaluating.parent / "runs").glob("*.json")
+
+    result = runner.invoke(app, ["report", str(run_file)])
+
+    assert result.exit_code == 0, result.output
+    page = run_file.with_suffix(".html")
+    assert f"Wrote {page}" in result.stdout
+    html = page.read_text(encoding="utf-8")
+    assert '<article class="card" id="run-q1">' in html  # q1 was a false abstain
+    assert "false_abstain" in html
+
+
+def test_report_writes_where_output_says(
+    evaluating: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    fake_eval_models(monkeypatch, json.dumps({"status": "not_found", "answer": "-"}))
+    eval_with_answers(evaluating)
+    [run_file] = (evaluating.parent / "runs").glob("*.json")
+    target = tmp_path / "pages" / "report.html"
+    target.parent.mkdir()
+
+    result = runner.invoke(app, ["report", str(run_file), "--output", str(target)])
+
+    assert result.exit_code == 0, result.output
+    assert target.read_text(encoding="utf-8").startswith("<!doctype html>")
+
+
+def test_report_on_a_missing_file_is_a_clear_error(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["report", str(tmp_path / "nope.json")])
+
+    assert result.exit_code == 1
+    assert "Results file not found" in result.stderr

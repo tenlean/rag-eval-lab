@@ -35,6 +35,16 @@ FAILURE_TYPES: tuple[FailureType, ...] = (
 )
 """Every failure type, earliest pipeline stage first: the order that decides the primary type."""
 
+FAILURE_MEANINGS: dict[FailureType, str] = {
+    "retrieval_miss": "No labelled chunk among the first-stage candidates",
+    "ranking_miss": "A labelled chunk was a candidate, but not in the top k given to the model",
+    "false_abstain": 'The model had a labelled chunk but said "not found"',
+    "false_answer": "The question is unanswerable, but the model answered",
+    "invalid_citation": "The answer cites a chunk it was never given",
+    "unsupported_claim": "The judge found a claim the cited chunks don't support",
+}
+"""One line per failure type, for reports."""
+
 
 class Classification(BaseModel):
     model_config = ConfigDict(frozen=True)
