@@ -9,7 +9,7 @@ from typer.testing import CliRunner, Result
 
 from rag_eval_lab import __version__, cli, loading
 from rag_eval_lab.cli import app
-from rag_eval_lab.config import ChunkingSettings, Settings, load_settings
+from rag_eval_lab.config import ChunkingSettings, Sampling, Settings, load_settings
 from rag_eval_lab.dataset import (
     DatasetMeta,
     EvalQuestion,
@@ -440,9 +440,9 @@ def fake_model(monkeypatch: pytest.MonkeyPatch, reply: str) -> list[Settings]:
     """Make `ask` use a FakeChatModel; returns the settings each model was created with."""
     created: list[Settings] = []
 
-    def create(settings: Settings) -> FakeChatModel:
+    def create(settings: Settings, sampling: Sampling | None = None) -> FakeChatModel:
         created.append(settings)
-        return FakeChatModel(reply)
+        return FakeChatModel(reply, sampling)
 
     monkeypatch.setattr(cli, "create_chat_model", create)
     return created
@@ -621,9 +621,11 @@ def fake_eval_models(
     created = fake_model(monkeypatch, answer_reply)
     verdict = json.dumps({"claims": [{"claim": "c", "reason": "r", "supported": True}]})
 
-    def create_judge(settings: Settings) -> ScriptedChatModel:
+    def create_judge(settings: Settings, sampling: Sampling | None = None) -> ScriptedChatModel:
         assert settings.judge is not None
-        return ScriptedChatModel({"Question:": verdict}, model=judge_model or settings.judge.model)
+        return ScriptedChatModel(
+            {"Question:": verdict}, model=judge_model or settings.judge.model, sampling=sampling
+        )
 
     monkeypatch.setattr(cli, "create_judge_model", create_judge)
     return created
@@ -657,7 +659,7 @@ def test_eval_answers_judges_and_classifies_every_question(
     assert "[1/1] q1 passed" in result.stderr
     [run_file] = (evaluating.parent / "runs").glob("*.json")
     saved = json.loads(run_file.read_text())
-    assert saved["answers"]["judge"] == {"provider": "ollama", "model": "judge-model"}
+    assert saved["answers"]["judge"]["model"] == "judge-model"
     question = saved["answers"]["questions"][0]
     assert question["classification"]["failure"] is None
     assert question["judgement"]["faithfulness"] == 1.0
@@ -692,6 +694,39 @@ def test_eval_warns_when_the_judge_also_wrote_the_answers(
     result = eval_with_answers(evaluating)
 
     assert "It also wrote the answers, so it may judge them too kindly." in result.stdout
+
+
+def test_eval_answers_and_judges_with_the_configured_temperature_and_seed(
+    evaluating: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R8.4: eval passes [eval.sampling] to both models, says so, and saves it with the run."""
+    evaluating.write_text(
+        evaluating.read_text() + "[eval.sampling]\ntemperature = 0.0\nseed = 42\n",
+        encoding="utf-8",
+    )
+    fake_eval_models(monkeypatch, json.dumps({"status": "not_found", "answer": "-"}))
+
+    result = eval_with_answers(evaluating)
+
+    assert result.exit_code == 0, result.output
+    assert "Sampling: temperature 0, seed 42 for the answers and the judge." in result.stdout
+    [run_file] = (evaluating.parent / "runs").glob("*.json")
+    saved = json.loads(run_file.read_text())["answers"]
+    assert saved["answer_model"]["sampling"] == {"temperature": 0.0, "seed": 42}
+    assert saved["judge"]["sampling"] == {"temperature": 0.0, "seed": 42}
+
+
+def test_eval_says_when_the_models_sample_with_their_defaults(
+    evaluating: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_eval_models(monkeypatch, json.dumps({"status": "not_found", "answer": "-"}))
+
+    result = eval_with_answers(evaluating)
+
+    assert (
+        "Sampling: the model's defaults (reruns may differ) for the answers and the judge."
+        in result.stdout
+    )
 
 
 def test_eval_provider_and_model_flags_override_the_answer_model(

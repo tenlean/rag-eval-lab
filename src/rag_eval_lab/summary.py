@@ -1,6 +1,7 @@
 """Plain-text summaries of evaluation runs and comparisons, for the terminal."""
 
 from rag_eval_lab.answer_evaluation import AnswerEvalResult, AnswerSummary, QuestionOutcome
+from rag_eval_lab.config import Sampling
 from rag_eval_lab.evaluation import ModeResult
 from rag_eval_lab.failures import FAILURE_TYPES
 from rag_eval_lab.runs import Comparison, RunResult
@@ -44,6 +45,7 @@ def format_answers(result: AnswerEvalResult) -> list[str]:
     lines = [
         f"Answers from {pipeline_description(result)}, {summary.questions} questions:",
         judge_line(result),
+        f"Sampling: {sampling_description(result)}.",
         "",
     ]
     cited = f"{summary.citations} citations"
@@ -86,6 +88,28 @@ def judge_line(result: AnswerEvalResult) -> str:
     if result.judge_is_answer_model:
         line += " It also wrote the answers, so it may judge them too kindly."
     return line
+
+
+def sampling_description(result: AnswerEvalResult) -> str:
+    """e.g. "temperature 0, seed 42 for the answers and the judge", so a reader knows
+    whether a rerun should give the same results."""
+    answers = _sampling(result.answer_model.sampling)
+    judge = _sampling(result.judge.sampling)
+    if answers == judge:
+        return f"{answers} for the answers and the judge"
+    return f"{answers} for the answers, {judge} for the judge"
+
+
+def _sampling(sampling: Sampling) -> str:
+    if sampling == Sampling():
+        return "the model's defaults (reruns may differ)"
+    temperature = (
+        "default temperature"
+        if sampling.temperature is None
+        else (f"temperature {sampling.temperature:g}")
+    )
+    seed = "no seed" if sampling.seed is None else f"seed {sampling.seed}"
+    return f"{temperature}, {seed}"
 
 
 def cost_lines(result: AnswerEvalResult) -> list[str]:
@@ -135,6 +159,11 @@ def format_comparison(comparison: Comparison) -> list[str]:
             f"{answers_b.judge.label} for B.",
             "The judges differ, so the faithfulness scores aren't directly comparable.",
         ]
+    sampling_a, sampling_b = sampling_description(answers_a), sampling_description(answers_b)
+    if sampling_a == sampling_b:
+        lines.append(f"Sampling: {sampling_a}, on both sides.")
+    else:
+        lines += [f"Sampling for A: {sampling_a}.", f"Sampling for B: {sampling_b}."]
     lines.append("")
 
     rows = [

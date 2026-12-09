@@ -14,7 +14,7 @@ from rag_eval_lab.answer_evaluation import (
     QuestionOutcome,
     evaluate_answers,
 )
-from rag_eval_lab.config import ChunkingSettings, IndexingSettings, RetrievalMode
+from rag_eval_lab.config import ChunkingSettings, IndexingSettings, RetrievalMode, Sampling
 from rag_eval_lab.dataset import ChunkLabel, DatasetMeta, EvalDataset, EvalQuestion
 from rag_eval_lab.models import Chunk
 from rag_eval_lab.providers.base import ModelRefusedError, ProviderUnavailableError
@@ -241,6 +241,41 @@ def test_result_states_the_answer_model_and_the_judge() -> None:
     assert len(result.judge_prompt_sha256) == 64
 
 
+FIXED = Sampling(temperature=0.0, seed=42)
+
+
+def test_result_records_each_models_temperature_and_seed() -> None:
+    """R8.4: the result says how each model sampled, so a reader knows whether a
+    rerun should give the same answers."""
+    result = evaluate(judge=ScriptedChatModel(VERDICTS, model="judge-model", sampling=FIXED))
+
+    assert result.answer_model.sampling == Sampling()
+    assert result.judge.sampling == FIXED
+    assert (
+        "Sampling: the model's defaults (reruns may differ) for the answers, "
+        "temperature 0, seed 42 for the judge." in format_answers(result)
+    )
+
+
+def test_comparison_states_the_sampling_once_or_per_side() -> None:
+    """R8.5: a comparison says whether both sides sampled the same way."""
+    fixed_judge = ScriptedChatModel(VERDICTS, model="judge-model", sampling=FIXED)
+    run_a = RunResult(run=RUN_INFO, modes=[], answers=evaluate())
+    run_b = RunResult(run=RUN_INFO, modes=[], answers=evaluate(judge=fixed_judge))
+
+    same = format_comparison(Comparison(configs=["a.toml", "a.toml"], runs=[run_a, run_a]))
+    differ = format_comparison(Comparison(configs=["a.toml", "b.toml"], runs=[run_a, run_b]))
+
+    assert (
+        "Sampling: the model's defaults (reruns may differ) for the answers and the judge, "
+        "on both sides." in same
+    )
+    assert (
+        "Sampling for B: the model's defaults (reruns may differ) for the answers, "
+        "temperature 0, seed 42 for the judge." in differ
+    )
+
+
 def test_failed_answer_is_recorded_and_the_run_goes_on() -> None:
     answers = {**ANSWERS, on("q1"): ModelRefusedError("Claude declined (cyber).")}
 
@@ -342,7 +377,8 @@ def test_comparison_shows_each_side_and_b_minus_a() -> None:
 
     assert "  A  a.toml: answer-model via ollama (hybrid, k=2, not reranked)" in lines
     assert "Faithfulness judged by judge-model via ollama for both." in lines
-    rows = {line.rsplit(maxsplit=3)[0].strip(): line.split()[-3:] for line in lines[5:]}
+    table = lines[next(i for i, line in enumerate(lines) if line.startswith("metric")) :]
+    rows = {line.rsplit(maxsplit=3)[0].strip(): line.split()[-3:] for line in table}
     assert rows["answered"] == ["4", "5", "+1"]
     assert rows["false_abstain"] == ["1", "0", "-1"]
     assert rows["passed"] == ["2", "3", "+1"]

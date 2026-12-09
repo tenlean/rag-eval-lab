@@ -13,6 +13,9 @@ A question whose answer can't be generated (a reply that breaks the schema, a
 refusal, a timeout) is recorded with its error and the run goes on; such
 questions are counted, but left out of the metrics. If the provider itself is
 unavailable, the run stops.
+
+Each model's temperature and seed are recorded with the result, so a report
+says whether rerunning it should give the same answers.
 """
 
 import hashlib
@@ -29,7 +32,7 @@ from rag_eval_lab.answer_metrics import (
     mean_faithfulness,
 )
 from rag_eval_lab.answering import Answer, AnswerError, answer_question, system_prompt
-from rag_eval_lab.config import IndexingSettings, ProviderName, RetrievalMode
+from rag_eval_lab.config import IndexingSettings, ProviderName, RetrievalMode, Sampling
 from rag_eval_lab.dataset import EvalDataset, EvalQuestion, QuestionType
 from rag_eval_lab.evaluation import RetrievedChunk
 from rag_eval_lab.failures import FAILURE_TYPES, Classification, FailureType, classify
@@ -50,6 +53,8 @@ class ModelInfo(BaseModel):
 
     provider: ProviderName
     model: str
+    sampling: Sampling = Sampling()
+    """The temperature and seed it used; None where it kept the model's default."""
 
     @property
     def label(self) -> str:
@@ -152,7 +157,7 @@ class AnswerEvalResult(BaseModel):
 
     @property
     def judge_is_answer_model(self) -> bool:
-        return self.judge == self.answer_model
+        return self.judge.label == self.answer_model.label
 
 
 @dataclass(frozen=True)
@@ -203,13 +208,17 @@ def evaluate_answers(
         k=pipeline.k,
         candidates=depth,
         reranker=pipeline.reranker.model_name if pipeline.reranker else None,
-        answer_model=ModelInfo(provider=answer_model.provider, model=answer_model.model),
-        judge=ModelInfo(provider=judge.provider, model=judge.model),
+        answer_model=_model_info(answer_model),
+        judge=_model_info(judge),
         answer_prompt_sha256=_sha256(system_prompt()),
         judge_prompt_sha256=_sha256(judge_prompt()),
         summary=summarize_answers(outcomes),
         questions=outcomes,
     )
+
+
+def _model_info(model: ChatModel) -> ModelInfo:
+    return ModelInfo(provider=model.provider, model=model.model, sampling=model.sampling)
 
 
 def _evaluate_question(

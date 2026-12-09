@@ -79,8 +79,13 @@ class FakeChatModel:
     """Replies with canned text and records every request, like a real ChatModel
     but offline and free."""
 
-    def __init__(self, reply: str = '{"status": "not_found", "answer": "Nothing."}') -> None:
+    def __init__(
+        self,
+        reply: str = '{"status": "not_found", "answer": "Nothing."}',
+        sampling: Sampling | None = None,
+    ) -> None:
         self.reply = reply
+        self._sampling = sampling or Sampling()
         self.requests: list[tuple[str, str, JsonSchema]] = []
 
     @property
@@ -93,7 +98,7 @@ class FakeChatModel:
 
     @property
     def sampling(self) -> Sampling:
-        return Sampling()
+        return self._sampling
 
     def complete(self, system: str, user: str, schema: JsonSchema) -> ChatResponse:
         self.requests.append((system, user, schema))
