@@ -110,8 +110,10 @@ class AnswerSummary(BaseModel):
     passed: int
     mean_latency_ms: float
     total_latency_ms: float
+    mean_retrieval_ms: float
     mean_generation_ms: float
     mean_judge_ms: float
+    """Per judged answer: abstentions aren't judged."""
     answer_input_tokens: int
     answer_output_tokens: int
     judge_input_tokens: int
@@ -323,6 +325,7 @@ def summarize_answers(outcomes: list[QuestionOutcome]) -> AnswerSummary:
         passed=primary.count(None),
         mean_latency_ms=mean([o.latency_ms for o in outcomes]),
         total_latency_ms=sum(o.latency_ms for o in outcomes),
+        mean_retrieval_ms=mean([o.retrieval_ms for o in outcomes]),
         mean_generation_ms=mean([o.generation_ms for o in outcomes]),
         mean_judge_ms=mean([o.judge_ms for o in done if o.judgement is not None]),
         answer_input_tokens=sum(c.input_tokens for c in answer_calls),

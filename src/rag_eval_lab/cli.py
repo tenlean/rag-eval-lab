@@ -7,6 +7,7 @@ from typing import Annotated, Any, NoReturn
 import typer
 
 from rag_eval_lab import __version__
+from rag_eval_lab.answer_evaluation import AnswerPipeline, QuestionOutcome, evaluate_answers
 from rag_eval_lab.answering import NOT_FOUND_TEXT, Answer, AnswerError, answer_question
 from rag_eval_lab.config import (
     DEFAULT_CONFIG_PATH,
@@ -26,14 +27,14 @@ from rag_eval_lab.loaders import normalize_whitespace
 from rag_eval_lab.loading import ModelLoader
 from rag_eval_lab.log import configure_logging, timed
 from rag_eval_lab.models import Chunk
-from rag_eval_lab.providers import create_chat_model
+from rag_eval_lab.providers import create_chat_model, create_judge_model
 from rag_eval_lab.providers.base import ProviderError
 from rag_eval_lab.reranking import RerankError
 from rag_eval_lab.reranking import retrieve as retrieve_with_rerank
 from rag_eval_lab.retrieval import Hit, RetrievalError, RetrievalResult, SearchIndex
 from rag_eval_lab.review import review_dataset
 from rag_eval_lab.runs import RunResult, describe_run, save_run
-from rag_eval_lab.summary import format_run
+from rag_eval_lab.summary import format_answers, format_run
 from rag_eval_lab.vector_store import VectorIndexError
 
 app = typer.Typer(
@@ -165,10 +166,7 @@ def ask(
         "rerank": {"enabled": rerank},
         "generation": {"provider": provider},
     }
-    settings = _load_settings_or_exit(config, overrides)
-    if model is not None:
-        overrides[settings.generation.provider] = {"model": model}
-        settings = _load_settings_or_exit(config, overrides)
+    settings = _load_settings_with_model(config, overrides, model)
     try:
         # Created first, so a missing API key is reported before any slow retrieval work.
         chat_model = None if retrieve_only else create_chat_model(settings)
@@ -233,22 +231,71 @@ def eval_command(
         bool | None,
         typer.Option(
             "--rerank/--no-rerank",
-            help="Compare each mode with and without reranking. Default: if rerank.model is set.",
+            help="Compare each mode with and without reranking, and rerank before answering. "
+            "Default: compare if rerank.model is set; answer as rerank.enabled says.",
         ),
     ] = None,
+    provider: Annotated[
+        ProviderName | None,
+        typer.Option(help="anthropic or ollama, for the answers. Overrides generation.provider."),
+    ] = None,
+    model: Annotated[
+        str | None,
+        typer.Option(help="Answer model name. Overrides the provider's configured model."),
+    ] = None,
+    retrieval_only: Annotated[
+        bool,
+        typer.Option(
+            "--retrieval-only", help="Measure retrieval only: no answers, no model calls."
+        ),
+    ] = False,
     verbose: VerboseOption = False,
 ) -> None:
-    """Measure retrieval on the labelled question set: recall@k, MRR and nDCG@10 per mode.
+    """Measure retrieval and answers on the labelled question set.
 
-    With a reranker configured, each mode is also measured after reranking (R8.1).
-    Writes a results file to runs/ with the settings, git commit and timestamp.
+    Retrieval: recall@k, MRR and nDCG@10 for each mode, with and without
+    reranking (R8.1). Answers, from the pipeline `ask` uses: citation validity,
+    faithfulness (checked by the judge model), abstention precision and recall,
+    and a failure type for every failed question (R8.2, R9.1). Writes a results
+    file to runs/ with the settings, git commit and timestamp (R8.4).
     """
     configure_logging(verbose)
-    settings = _load_settings_or_exit(
-        config,
-        {"eval": {"dataset": dataset, "modes": mode}, "rerank": {"enabled": rerank}},
-    )
+    overrides: dict[str, dict[str, Any]] = {
+        "eval": {"dataset": dataset, "modes": mode},
+        "rerank": {"enabled": rerank},
+        "generation": {"provider": provider},
+    }
+    settings = _load_settings_with_model(config, overrides, model)
     compare_rerank = rerank if rerank is not None else settings.rerank.model is not None
+    result = _evaluate(settings, compare_rerank, with_answers=not retrieval_only)
+    run_file = save_run(result, settings.eval.runs_dir)
+
+    breakdown_k = (
+        settings.retrieval.k if settings.retrieval.k in settings.eval.ks else max(settings.eval.ks)
+    )
+    for line in format_run(result, breakdown_k):
+        typer.echo(line)
+    if result.answers is not None:
+        typer.echo("")
+        for line in format_answers(result.answers):
+            typer.echo(line)
+    typer.echo("")
+    typer.echo(f"Saved {run_file}")
+
+
+def _evaluate(settings: Settings, compare_rerank: bool, with_answers: bool) -> RunResult:
+    """Retrieval metrics for every configured mode, then, if asked, the answers.
+
+    Exits with a clear message on any error. The models are created first, so a
+    missing API key is reported before any slow work.
+    """
+    try:
+        models_for_answers = (
+            (create_chat_model(settings), create_judge_model(settings)) if with_answers else None
+        )
+    except ProviderError as error:
+        _exit_with_error(str(error))
+
     models = ModelLoader(settings)
     questions_path = settings.eval.dataset
     try:
@@ -265,6 +312,25 @@ def eval_command(
             modes = evaluate_retrieval(
                 loaded, index, settings.eval.modes, settings.eval.ks, rerank_stage=rerank_stage
             )
+        answers = None
+        if models_for_answers is not None:
+            answer_model, judge = models_for_answers
+            pipeline = AnswerPipeline(
+                mode=settings.retrieval.mode,
+                k=settings.retrieval.k,
+                candidates=settings.rerank.candidates,
+                indexing=settings.indexing,
+                reranker=models.reranker() if settings.rerank.enabled else None,
+            )
+            typer.echo(
+                f"Answering {len(loaded.questions)} questions with {answer_model.model} "
+                f"via {answer_model.provider}, judged by {judge.model} via {judge.provider}...",
+                err=True,
+            )
+            with timed("evaluate_answers"):
+                answers = evaluate_answers(
+                    loaded, index, pipeline, answer_model, judge, on_question=_print_progress
+                )
     except (
         DatasetError,
         RetrievalError,
@@ -272,18 +338,25 @@ def eval_command(
         EmbeddingError,
         RerankError,
         DeviceError,
+        ProviderError,
     ) as error:
         _exit_with_error(str(error))
     info = describe_run(settings, loaded, questions_path, datetime.now(UTC), models.devices())
-    run_file = save_run(RunResult(run=info, modes=modes), settings.eval.runs_dir)
+    return RunResult(run=info, modes=modes, answers=answers)
 
-    breakdown_k = (
-        settings.retrieval.k if settings.retrieval.k in settings.eval.ks else max(settings.eval.ks)
+
+def _print_progress(position: int, total: int, outcome: QuestionOutcome) -> None:
+    if outcome.error is not None:
+        status = "not answered (error)"
+    elif outcome.classification is not None and outcome.classification.failure is not None:
+        status = outcome.classification.failure
+    else:
+        status = "passed"
+    typer.echo(
+        f"  [{position}/{total}] {outcome.question_id} {status} "
+        f"({outcome.latency_ms / 1000:.1f} s)",
+        err=True,
     )
-    for line in format_run(RunResult(run=info, modes=modes), breakdown_k):
-        typer.echo(line)
-    typer.echo("")
-    typer.echo(f"Saved {run_file}")
 
 
 @app.command()
@@ -409,6 +482,18 @@ def _print_explanation(hit: Hit, mode: RetrievalMode) -> None:
 def _snippet(text: str, limit: int = 160) -> str:
     flat = normalize_whitespace(text)
     return flat if len(flat) <= limit else flat[: limit - 3].rstrip() + "..."
+
+
+def _load_settings_with_model(
+    path: Path, overrides: dict[str, dict[str, Any]], model: str | None
+) -> Settings:
+    """Load settings; `model`, if given, replaces the selected answer provider's model."""
+    settings = _load_settings_or_exit(path, overrides)
+    if model is None:
+        return settings
+    return _load_settings_or_exit(
+        path, {**overrides, settings.generation.provider: {"model": model}}
+    )
 
 
 def _load_settings_or_exit(path: Path, overrides: dict[str, dict[str, Any]]) -> Settings:

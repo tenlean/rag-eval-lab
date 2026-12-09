@@ -1,8 +1,9 @@
 """Results files: each eval run is saved with what it was made with (R8.4).
 
 A run is one JSON file holding everything needed to compare runs later: the
-full settings, the git commit, a timestamp, which dataset was used, and every
-question's retrieved chunks.
+full settings, the git commit, a timestamp, which dataset was used, every
+question's retrieved chunks and, unless only retrieval was evaluated, every
+answer with its judgement and failure type.
 """
 
 import hashlib
@@ -13,6 +14,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
+from rag_eval_lab.answer_evaluation import AnswerEvalResult
 from rag_eval_lab.config import Settings
 from rag_eval_lab.dataset import EvalDataset
 from rag_eval_lab.evaluation import ModeResult
@@ -52,6 +54,8 @@ class RunResult(BaseModel):
 
     run: RunInfo
     modes: list[ModeResult]
+    answers: AnswerEvalResult | None = None
+    """None when only retrieval was evaluated."""
 
 
 def describe_run(
