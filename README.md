@@ -2,9 +2,22 @@
 
 A retrieval-augmented generation (RAG) system that answers questions over documents with citations, measures retrieval quality with and without reranking, and shows exactly where and why it fails.
 
-> **Status:** in development. See [SPEC.md](SPEC.md) for the requirements and milestones.
+> **Status:** every milestone in [SPEC.md](SPEC.md) is built. The numbers below come from local models on one 8 GB GPU; no paid API was used.
 
-## What it will do
+**Results at a glance**, on 60 hand-checked questions about the uv documentation (49 answerable, 11 not):
+
+| | `qwen3:8b` answers | `llama3.1:8b` answers |
+| :- | -: | -: |
+| share of labelled chunks in the top 5 (recall@5) | 0.879 | 0.879 |
+| how high the first labelled chunk ranks (MRR, 1 = always first) | 0.932 | 0.932 |
+| questions passed | **51** of 60 | 43 of 60 |
+| claims supported by the cited chunks (faithfulness) | **0.954** | 0.725 |
+| unanswerable questions caught (abstention recall) | **1.000** | 0.818 |
+| "not found" replies that were right (abstention precision) | 0.733 | **1.000** |
+
+Both are judged by `qwen3:8b`, with hybrid retrieval and reranking, at temperature 0. Every failed question is classified and shown in the **[failure report](https://tenlean.github.io/rag-eval-lab/examples/report.html)**, and [failure-examples.md](docs/failure-examples.md) walks through one example of each failure type. [Comparing models](#comparing-models) explains the gap.
+
+## What it does
 
 - **Retrieve** with vector search, BM25 keyword search, or a hybrid of both
 - **Rerank** candidates with a cross-encoder, and measure whether it helps
@@ -151,47 +164,103 @@ The judge is set in `[judge]` in `rag.toml`, apart from the answer model, and ev
 
 Every failed question gets exactly **one failure type**: the earliest stage of the pipeline that went wrong. Every other problem found is still recorded.
 
-| Type | Meaning |
-| :- | :- |
-| `retrieval_miss` | No labelled chunk among the top 30 candidates |
-| `ranking_miss` | A labelled chunk was a candidate, but not in the top k given to the model |
-| `false_abstain` | The model had a labelled chunk but said "not found" |
-| `false_answer` | The question is unanswerable, but the model answered |
-| `invalid_citation` | The answer cites a chunk it was never given |
-| `unsupported_claim` | The judge found a claim the cited chunks don't support |
+| Type | Meaning | Worked example |
+| :- | :- | :- |
+| `retrieval_miss` | No labelled chunk among the top 30 candidates | [q017](docs/failure-examples.md#retrieval_miss-the-right-chunk-was-never-a-candidate) |
+| `ranking_miss` | A labelled chunk was a candidate, but not in the top k given to the model | [q041](docs/failure-examples.md#ranking_miss-a-candidate-but-ranked-too-low) |
+| `false_abstain` | The model had a labelled chunk but said "not found" | [q027](docs/failure-examples.md#false_abstain-the-answer-was-there-but-the-model-said-not-found) |
+| `false_answer` | The question is unanswerable, but the model answered | [q058](docs/failure-examples.md#false_answer-answering-a-question-the-documents-dont-cover) |
+| `invalid_citation` | The answer cites a chunk it was never given | [q047](docs/failure-examples.md#invalid_citation-citing-a-chunk-the-model-was-never-given) |
+| `unsupported_claim` | The judge found a claim the cited chunks don't support | [q048](docs/failure-examples.md#unsupported_claim-a-claim-the-cited-chunk-doesnt-make) |
 
-**Comparing configurations.** `eval --compare` runs the same questions under two config files and prints every metric and failure count side by side. A config file can extend another (`extends = "../rag.toml"`) and change only what differs. For example, [`configs/no-rerank.toml`](configs/no-rerank.toml) is three lines:
+### Comparing configurations
+
+`eval --compare` runs the same questions under two config files and prints every metric and failure count side by side. A config file can extend another (`extends = "../rag.toml"`) and change only what differs. [`configs/no-rerank.toml`](configs/no-rerank.toml) and [`configs/llama.toml`](configs/llama.toml) are three lines each.
+
+Both comparisons below ran 60 questions at temperature 0, judged by `qwen3:8b`, on one 8 GB GPU.
+
+#### Reranking on and off
 
 ```bash
 uv run rag eval --compare rag.toml configs/no-rerank.toml   # about 20 minutes
 ```
 
-Reranking on (A) vs off (B), both answered and judged by `qwen3:8b` on the RTX 2070 SUPER, 60 questions:
-
 | | A: hybrid + rerank | B: hybrid |
 | :- | -: | -: |
 | recall@5 / MRR | 0.879 / 0.932 | 0.850 / 0.839 |
-| answered / said not found | 45 / 15 | 46 / 14 |
-| citation validity | 1.000 | 0.982 |
-| faithfulness | 0.913 | 0.913 |
-| abstention precision / recall | 0.733 / 1.000 | 0.786 / 1.000 |
-| passed | 48 | 50 |
+| answered / said not found | 45 / 15 | 45 / 15 |
+| citation validity | 1.000 | 1.000 |
+| faithfulness | 0.950 | 0.941 |
+| abstention precision / recall | 0.733 / 1.000 | 0.733 / 1.000 |
+| passed | **51** | 50 |
 | `retrieval_miss` | 1 | 1 |
-| `ranking_miss` | 1 | 3 |
-| `false_abstain` | 3 | 0 |
-| `invalid_citation` | 0 | 1 |
-| `unsupported_claim` | 7 | 5 |
-| seconds per question | 8.4 | 8.3 |
+| `ranking_miss` | **1** | 3 |
+| `false_abstain` | 3 | **1** |
+| `false_answer` | 0 | 0 |
+| `invalid_citation` | 0 | 0 |
+| `unsupported_claim` | 4 | 5 |
+| seconds per question | 10.0 | 10.3 |
 
-What the comparison shows:
+- **Reranking fixes two ranking misses** (q019 and q027) and passes one more question overall.
+- **It also brings more false abstains (3 vs 1).** An earlier run at the model's default temperature showed this too (3 vs 0), and it holds at temperature 0, though smaller. The cause is the answer model, not worse chunks:
+  - **q027:** reranking moved the right chunk from candidate 21 to first place, and `qwen3:8b` still said "not found". A ranking miss became a false abstain ([worked example](docs/failure-examples.md#false_abstain-the-answer-was-there-but-the-model-said-not-found)).
+  - **q006:** both sides gave the model the same top four chunks in the same order, with both labelled chunks at ranks 1 and 2. Only the fifth chunk differed. With reranking the model said "not found"; without it, it answered correctly.
+  - **q046** is a false abstain on both sides.
+- **Every unanswerable question was caught** on both sides, with no `false_answer`.
+- **The `unsupported_claim` difference is noise:** two runs of the same configuration differ by about as much (see [Repeatable runs](#repeatable-runs)).
 
-- **Every unanswerable question was caught** in both configurations (abstention recall 1.000), with no `false_answer`.
-- **Reranking fixes ranking misses (3 → 1), but A has 3 `false_abstain`s where B has none.** In all three, the model had a labelled chunk and still said "not found". In one of them (q046) the reply was actually a partial answer labelled `not_found`.
-- **This table predates repeatable runs.** It was made at `qwen3:8b`'s default temperature (0.6), before `eval` fixed it. Its faithfulness and `unsupported_claim` differences are within noise: a second run of A moved `unsupported_claim` from 7 to 2. The retrieval, abstention and ranking differences held up in every rerun.
+#### Comparing models
+
+```bash
+uv run rag eval --compare rag.toml configs/llama.toml       # about 25 minutes
+```
+
+Retrieval is identical on both sides, so every difference comes from the answer model.
+
+| | A: `qwen3:8b` | B: `llama3.1:8b` |
+| :- | -: | -: |
+| answered / said not found | 45 / 15 | 51 / 9 |
+| answers that cite no chunk | 1 | 12 |
+| citation validity | 1.000 | 1.000 |
+| faithfulness | **0.954** | 0.725 |
+| faithfulness of the answers that cite a chunk¹ | 0.975 | 0.949 |
+| abstention precision / recall | 0.733 / **1.000** | **1.000** / 0.818 |
+| passed | **51** | 43 |
+| `retrieval_miss` | 1 | 1 |
+| `ranking_miss` | 1 | 1 |
+| `false_abstain` | 3 | **0** |
+| `false_answer` | **0** | 2 |
+| `invalid_citation` | 0 | 0 |
+| `unsupported_claim` | **4** | 13 |
+| seconds per question (answer and judge) | 11.7 | **9.0** |
+
+¹ Worked out from the results file; `eval` doesn't print it.
+
+- **`qwen3:8b` is the better answer model here:** 51 questions passed against 43.
+- **The two models err in opposite directions on "not found".** `llama3.1:8b` never says "not found" when it has the answer (0 false abstains against 3), but it answers 2 of the 11 unanswerable questions anyway ([q058](docs/failure-examples.md#false_answer-answering-a-question-the-documents-dont-cover)).
+- **Most of the faithfulness gap is missing citations.**
+  - 12 of `llama3.1:8b`'s 51 answers cite no chunk. With no cited chunk there is nothing to check the answer against, so it scores 0.
+  - Among answers that do cite a chunk, the two models are close: 0.949 against 0.975.
+  - Some uncited answers are correct but come from the model's own knowledge, as in q017, where retrieval missed the right chunk ([worked example](docs/failure-examples.md#retrieval_miss-the-right-chunk-was-never-a-candidate)). That is what grounding is meant to prevent, so scoring them 0 is on purpose.
+- **The judge also wrote A's answers**, so it may grade A too kindly. That matters for the small faithfulness gap among cited answers. It doesn't affect the counts that need no judge: false abstains, false answers and uncited answers.
+- **The two models don't fit on the GPU together**, so `eval` answers every question first and then judges every answer. Each model is loaded once per side instead of being swapped for every question ([decision 018](docs/decisions/018-two-pass-evaluation.md)).
+
+### The failure report
+
+`rag report` turns a results file into one HTML page:
+
+```bash
+uv run rag report runs/<results-file>.json                  # writes the .html next to it
+uv run rag report runs/<results-file>.json -o report.html   # or somewhere else
+```
+
+The page has the setup, the summary table, the count per failure type, the reranking before/after table, and a card for every failed question. Each card shows the question, the expected chunks (and whether they were among the candidates or given to the model), the chunks the model got with their ranks and scores, the answer with every citation marked, the judge's verdict on each claim, and why the question got its failure type. For a comparison, it also lists the questions that ended differently. Chunk text is read from the index at report time and marked if it changed since the run.
+
+The page is static: no scripts, nothing loaded from elsewhere, light and dark themes, and no details about the machine it ran on. [Here is the report](https://tenlean.github.io/rag-eval-lab/examples/report.html) for the model comparison above. See [decision 017](docs/decisions/017-html-report.md).
 
 ### Repeatable runs
 
-`eval` answers and judges at temperature 0 with a fixed seed, set in `[eval.sampling]` in `rag.toml`, and every report states the sampling used. `ask` keeps the model's own defaults. `eval` also unloads the Ollama model before it starts, because Ollama keeps recent prompts in a cache, and reusing one changes the arithmetic just enough to change some replies, even at temperature 0. See [decision 016](docs/decisions/016-repeatable-eval-runs.md).
+`eval` answers and judges at temperature 0 with a fixed seed, set in `[eval.sampling]` in `rag.toml`, and every report states the sampling used. `ask` keeps the model's own defaults. `eval` also unloads the Ollama models before answering and again before judging, because Ollama keeps recent prompts in a cache, and reusing one changes the arithmetic just enough to change some replies, even at temperature 0. See [decision 016](docs/decisions/016-repeatable-eval-runs.md).
 
 The check was four plain `rag eval` runs of the reranking configuration (`rag.toml`):
 
@@ -208,11 +277,18 @@ The check was four plain `rag eval` runs of the reranking configuration (`rag.to
   - gave the same answered / "not found" decision for every question;
   - failed the same questions (q017, q041, q006, q027, q046, q011, q030, q034), plus q009 in runs 1 and 4.
 - **Run 3 still differed**, because Ollama put one more layer on the GPU. It splits the model between GPU and CPU according to the memory free at load time, and a different split changes the arithmetic. The table above shows how much that moves the results: one question, and about 0.007 faithfulness.
+- **Every run now records the share of each model in GPU memory**, and a comparison warns when the same model had a different share on each side. Ollama reports the share, not the layer count, so the share stands in for it.
+- **Later runs of `rag.toml` moved a little too.** Since two-pass evaluation changed the order of the model calls, `rag.toml` ran twice more, as side A of the comparisons above. Neither matched run 4 word for word; which part comes from the new order and which from the GPU share wasn't measured.
+  - with 82% of the answer model on the GPU: 7 answers worded differently from run 4, and 2 different verdicts;
+  - with 84%: 18 answers worded differently, and 4 different verdicts.
+
+  In all of them, the retrieval, every answered / "not found" decision and every failure type except `unsupported_claim` were the same. Only the `unsupported_claim` verdicts moved, by a few questions.
 
 ### Known limitations
 
-- **The judge grades its own answers.** `qwen3:8b` both writes and judges the answers, so it may judge them too kindly, and every report says so. A stronger judge than the answer model, such as a larger local model or Claude (`[judge] provider = "anthropic"`), would make faithfulness more trustworthy. It isn't used here: only one 8B model fits on this machine's 8 GB GPU at a time, and there is no API key.
-- **Runs repeat only on the same setup:** the same model build, Ollama version and GPU, and the same share of the model on the GPU (run 3 above).
+- **The judge grades its own answers.** `qwen3:8b` judges every run, including the ones where it wrote the answers, so it may judge those too kindly, and every report says so. A stronger judge than the answer model, such as a larger local model or Claude (`[judge] provider = "anthropic"`), would make faithfulness more trustworthy. It isn't used here: only one 8B model fits on this machine's 8 GB GPU at a time, and there is no API key.
+- **Runs repeat only on the same setup:** the same model build, Ollama version and GPU, and the same share of the model on the GPU. Small differences in `unsupported_claim` between two runs are noise.
+- **One label set, 60 questions.** One question is worth about 0.02 in recall, so small differences between configurations are within noise.
 - **Claude runs aren't repeatable.** Claude models accept no temperature or seed, so their reports say "the model's defaults (reruns may differ)".
 
 ## Development

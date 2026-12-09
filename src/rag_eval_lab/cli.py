@@ -7,7 +7,12 @@ from typing import Annotated, Any, NoReturn
 import typer
 
 from rag_eval_lab import __version__
-from rag_eval_lab.answer_evaluation import AnswerPipeline, QuestionOutcome, evaluate_answers
+from rag_eval_lab.answer_evaluation import (
+    AnswerPipeline,
+    Pass,
+    QuestionOutcome,
+    evaluate_answers,
+)
 from rag_eval_lab.answering import NOT_FOUND_TEXT, Answer, AnswerError, answer_question
 from rag_eval_lab.config import (
     DEFAULT_CONFIG_PATH,
@@ -21,6 +26,7 @@ from rag_eval_lab.dataset import DatasetError, check_against_index, load_dataset
 from rag_eval_lab.devices import DeviceError, release_cached_gpu_memory
 from rag_eval_lab.embedding import EmbeddingError
 from rag_eval_lab.evaluation import RerankStage, evaluate_retrieval
+from rag_eval_lab.files import write_atomically
 from rag_eval_lab.indexing import HEADING_SEPARATOR
 from rag_eval_lab.ingest import IngestError, ingest_directory, load_chunks
 from rag_eval_lab.loaders import normalize_whitespace
@@ -29,6 +35,7 @@ from rag_eval_lab.log import configure_logging, timed
 from rag_eval_lab.models import Chunk
 from rag_eval_lab.providers import create_chat_model, create_judge_model
 from rag_eval_lab.providers.base import ChatModel, ProviderError
+from rag_eval_lab.report import ReportError, load_results, render_report
 from rag_eval_lab.reranking import RerankError
 from rag_eval_lab.reranking import retrieve as retrieve_with_rerank
 from rag_eval_lab.retrieval import Hit, RetrievalError, RetrievalResult, SearchIndex
@@ -383,7 +390,7 @@ def _evaluate(
             )
             with timed("evaluate_answers"):
                 answers = evaluate_answers(
-                    loaded, index, pipeline, answer_model, judge, on_question=_print_progress
+                    loaded, index, pipeline, answer_model, judge, on_progress=_print_progress
                 )
     except (
         DatasetError,
@@ -399,18 +406,50 @@ def _evaluate(
     return RunResult(run=info, modes=modes, answers=answers)
 
 
-def _print_progress(position: int, total: int, outcome: QuestionOutcome) -> None:
+def _print_progress(stage: Pass, position: int, total: int, outcome: QuestionOutcome) -> None:
+    """e.g. "  answer [3/60] q003 answered (4.1 s)", then "  judge [3/60] q003 passed (6.2 s)"."""
     if outcome.error is not None:
         status = "not answered (error)"
+    elif stage == "answer":
+        status = outcome.answer.status.replace("_", " ") if outcome.answer else "?"
     elif outcome.classification is not None and outcome.classification.failure is not None:
         status = outcome.classification.failure
     else:
         status = "passed"
+    seconds = (
+        outcome.retrieval_ms + outcome.generation_ms if stage == "answer" else outcome.judge_ms
+    )
     typer.echo(
-        f"  [{position}/{total}] {outcome.question_id} {status} "
-        f"({outcome.latency_ms / 1000:.1f} s)",
+        f"  {stage} [{position}/{total}] {outcome.question_id} {status} ({seconds / 1000:.1f} s)",
         err=True,
     )
+
+
+@app.command()
+def report(
+    results_file: Annotated[
+        Path, typer.Argument(help="A results file written by `rag eval` or `rag eval --compare`.")
+    ],
+    output: Annotated[
+        Path | None,
+        typer.Option(
+            "--output", "-o", help="Where to write the page. Default: the results file, as .html."
+        ),
+    ] = None,
+    verbose: VerboseOption = False,
+) -> None:
+    """Build a self-contained HTML failure report from a results file (R9.2).
+
+    Run it from the project directory, so it can read chunk text from the index.
+    """
+    configure_logging(verbose)
+    try:
+        results = load_results(results_file)
+    except ReportError as error:
+        _exit_with_error(str(error))
+    target = output or results_file.with_suffix(".html")
+    write_atomically(target, render_report(results, results_file.name))
+    typer.echo(f"Wrote {target}")
 
 
 @app.command()

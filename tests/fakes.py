@@ -8,7 +8,7 @@ import numpy as np
 
 from rag_eval_lab.config import ProviderName, Sampling
 from rag_eval_lab.embedding import Vector, Vectors
-from rag_eval_lab.providers.base import ChatResponse, JsonSchema, ModelCall
+from rag_eval_lab.providers.base import ChatResponse, GpuPlacement, JsonSchema, ModelCall
 
 
 class FakeEmbedder:
@@ -83,9 +83,11 @@ class FakeChatModel:
         self,
         reply: str = '{"status": "not_found", "answer": "Nothing."}',
         sampling: Sampling | None = None,
+        gpu: GpuPlacement | None = None,
     ) -> None:
         self.reply = reply
         self._sampling = sampling or Sampling()
+        self.gpu = gpu
         self.resets = 0
         self.requests: list[tuple[str, str, JsonSchema]] = []
 
@@ -103,6 +105,9 @@ class FakeChatModel:
 
     def reset(self) -> None:
         self.resets += 1
+
+    def placement(self) -> GpuPlacement | None:
+        return self.gpu
 
     def complete(self, system: str, user: str, schema: JsonSchema) -> ChatResponse:
         self.requests.append((system, user, schema))
@@ -130,11 +135,13 @@ class ScriptedChatModel:
         model: str = "scripted-model",
         cost_usd: float | None = 0.0,
         sampling: Sampling | None = None,
+        gpu: GpuPlacement | None = None,
     ) -> None:
         self.replies = replies
         self._model = model
         self.cost_usd = cost_usd
         self._sampling = sampling or Sampling()
+        self.gpu = gpu
         self.requests: list[str] = []
         self.resets = 0
 
@@ -152,6 +159,9 @@ class ScriptedChatModel:
 
     def reset(self) -> None:
         self.resets += 1
+
+    def placement(self) -> GpuPlacement | None:
+        return self.gpu
 
     def complete(self, system: str, user: str, schema: JsonSchema) -> ChatResponse:
         self.requests.append(user)

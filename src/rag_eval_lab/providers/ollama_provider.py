@@ -23,6 +23,7 @@ import ollama
 from rag_eval_lab.config import GenerationSettings, OllamaSettings, ProviderName, Sampling
 from rag_eval_lab.providers.base import (
     ChatResponse,
+    GpuPlacement,
     JsonSchema,
     ModelCall,
     ProviderError,
@@ -115,6 +116,18 @@ class OllamaChatModel:
         it again. If Ollama can't be reached, the next request reports why."""
         with contextlib.suppress(ConnectionError, ollama.ResponseError, httpx.TimeoutException):
             self._client.generate(model=self.model, keep_alive=0)
+
+    def placement(self) -> GpuPlacement | None:
+        """From Ollama's list of loaded models; None if the model isn't loaded or
+        Ollama can't be reached."""
+        try:
+            loaded = self._client.ps().models
+        except (ConnectionError, ollama.ResponseError, httpx.TimeoutException):
+            return None
+        for model in loaded:
+            if model.model == self.model and model.size:
+                return GpuPlacement(size_bytes=model.size, gpu_bytes=model.size_vram or 0)
+        return None
 
     def _options(self) -> dict[str, Any]:
         """Context size and output limit, plus the temperature and seed when they're set."""

@@ -26,6 +26,7 @@ from anthropic.types.beta import (
 from rag_eval_lab.config import AnthropicSettings, GenerationSettings, ProviderName, Sampling
 from rag_eval_lab.providers.base import (
     ChatResponse,
+    GpuPlacement,
     JsonSchema,
     ModelCall,
     ModelRefusedError,
@@ -101,6 +102,10 @@ class AnthropicChatModel:
     def reset(self) -> None:
         """Nothing to do: Claude models take no temperature or seed, so their replies
         vary between runs whatever state the API is in."""
+
+    def placement(self) -> GpuPlacement | None:
+        """Claude runs on Anthropic's servers, not this machine's GPU."""
+        return None
 
     def _record(self, message: BetaMessage, latency_ms: float) -> ModelCall:
         usage = message.usage

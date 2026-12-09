@@ -49,6 +49,25 @@ class ModelCall(BaseModel):
     """None when the price of `served_by` isn't configured: unknown, not free."""
 
 
+class GpuPlacement(BaseModel):
+    """How much of a local model was in GPU memory; the rest ran on the CPU.
+
+    Ollama fits as many layers on the GPU as free memory allows when it loads a
+    model, and a different split changes the arithmetic slightly, so two runs
+    can differ for that reason alone. Ollama doesn't report the layer count, but
+    the share in GPU memory changes whenever it does.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    size_bytes: int
+    gpu_bytes: int
+
+    @property
+    def share(self) -> float:
+        return self.gpu_bytes / self.size_bytes if self.size_bytes else 0.0
+
+
 class ChatResponse(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -77,6 +96,11 @@ class ChatModel(Protocol):
     def reset(self) -> None:
         """Drop anything earlier requests left behind that could change later replies,
         so a run starts from the same state every time."""
+        ...
+
+    def placement(self) -> GpuPlacement | None:
+        """How much of the model is in GPU memory right now; None for a model that
+        doesn't run on this machine, or isn't loaded."""
         ...
 
 

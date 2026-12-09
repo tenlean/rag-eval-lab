@@ -17,7 +17,13 @@ from rag_eval_lab.answer_evaluation import (
 from rag_eval_lab.config import ChunkingSettings, IndexingSettings, RetrievalMode, Sampling
 from rag_eval_lab.dataset import ChunkLabel, DatasetMeta, EvalDataset, EvalQuestion
 from rag_eval_lab.models import Chunk
-from rag_eval_lab.providers.base import ModelRefusedError, ProviderUnavailableError
+from rag_eval_lab.providers.base import (
+    ChatResponse,
+    GpuPlacement,
+    JsonSchema,
+    ModelRefusedError,
+    ProviderUnavailableError,
+)
 from rag_eval_lab.retrieval import Hit, RetrievalResult
 from rag_eval_lab.runs import Comparison, DatasetInfo, RunInfo, RunResult
 from rag_eval_lab.summary import format_answers, format_comparison
@@ -335,18 +341,90 @@ def test_reranker_chooses_the_chunks_the_model_sees() -> None:
     assert result.reranker == "reversing-reranker"
 
 
-def test_both_models_are_reset_before_the_first_question() -> None:
-    """R8.4: a run starts from the same state every time, so reruns can match."""
-    answer_model = ScriptedChatModel(ANSWERS, model="answer-model")
-    judge = ScriptedChatModel(VERDICTS, model="judge-model")
+class LoggingModel(ScriptedChatModel):
+    """A scripted model that writes its name to a log shared with other models,
+    so a test can see the order in which models were called and reset."""
+
+    def __init__(self, log: list[str], replies: dict[str, str | Exception], model: str) -> None:
+        super().__init__(replies, model=model)
+        self.log = log
+
+    def complete(self, system: str, user: str, schema: JsonSchema) -> ChatResponse:
+        self.log.append(self.model)
+        return super().complete(system, user, schema)
+
+    def reset(self) -> None:
+        self.log.append(f"reset {self.model}")
+
+
+def test_every_question_is_answered_before_any_is_judged() -> None:
+    """Two local models that don't fit on the GPU together are each loaded once per run,
+    not swapped for every question, and both are unloaded before each pass."""
+    log: list[str] = []
+    answer_model = LoggingModel(log, ANSWERS, "answer-model")
+    judge = LoggingModel(log, VERDICTS, "judge-model")
 
     evaluate_answers(DATASET, FakeSearcher(), PIPELINE, answer_model, judge)
 
-    assert (answer_model.resets, judge.resets) == (1, 1)
+    resets = ["reset answer-model", "reset judge-model"]
+    answer_calls = len(DATASET.questions)  # q8's error still makes a call
+    assert log[:2] == resets
+    assert log[2 : 2 + answer_calls] == ["answer-model"] * answer_calls
+    assert log[2 + answer_calls : 4 + answer_calls] == resets
+    assert set(log[4 + answer_calls :]) == {"judge-model"}
 
 
-def test_progress_is_reported_after_each_question() -> None:
-    seen: list[tuple[int, int, str]] = []
+def test_result_records_each_models_share_of_gpu_memory() -> None:
+    """The GPU share is recorded per model, so a run that differs because Ollama split
+    the model differently shows it (decision 016)."""
+    answer_model = ScriptedChatModel(
+        ANSWERS, model="answer-model", gpu=GpuPlacement(size_bytes=10**9, gpu_bytes=10**9)
+    )
+    judge = ScriptedChatModel(
+        VERDICTS, model="judge-model", gpu=GpuPlacement(size_bytes=8 * 10**9, gpu_bytes=6 * 10**9)
+    )
+
+    result = evaluate_answers(DATASET, FakeSearcher(), PIPELINE, answer_model, judge)
+
+    assert result.answer_model.gpu == answer_model.gpu
+    assert result.judge.gpu == judge.gpu
+    assert (
+        "GPU memory: answers answer-model 1.0 of 1.0 GB (100%); "
+        "judge judge-model 6.0 of 8.0 GB (75%)." in format_answers(result)
+    )
+
+
+def test_no_gpu_line_when_no_model_runs_locally() -> None:
+    assert not any(line.startswith("GPU memory") for line in format_answers(evaluate()))
+
+
+def test_comparison_warns_when_a_model_had_a_different_gpu_share_on_each_side() -> None:
+    def run(judge_gpu_bytes: int) -> RunResult:
+        judge = ScriptedChatModel(
+            VERDICTS,
+            model="judge-model",
+            gpu=GpuPlacement(size_bytes=8 * 10**9, gpu_bytes=judge_gpu_bytes),
+        )
+        return RunResult(run=RUN_INFO, modes=[], answers=evaluate(judge=judge))
+
+    same = format_comparison(Comparison(configs=["a", "b"], runs=[run(6 * 10**9), run(6 * 10**9)]))
+    differ = format_comparison(
+        Comparison(configs=["a", "b"], runs=[run(6 * 10**9), run(7 * 10**9)])
+    )
+
+    assert "A: GPU memory: judge judge-model 6.0 of 8.0 GB (75%)." in same
+    assert not any("so a few of its replies may differ" in line for line in same)
+    assert (
+        "The judge judge-model had 75% of its memory on the GPU for A and 88% for B, "
+        "so a few of its replies may differ for that reason alone." in differ
+    )
+    # A different GPU share doesn't make it a different judge.
+    assert "Faithfulness judged by judge-model via ollama for both." in differ
+    assert not any("The judges differ" in line for line in differ)
+
+
+def test_progress_is_reported_after_each_question_in_each_pass() -> None:
+    seen: list[tuple[str, int, int, str]] = []
 
     evaluate_answers(
         DATASET,
@@ -354,11 +432,14 @@ def test_progress_is_reported_after_each_question() -> None:
         PIPELINE,
         ScriptedChatModel(ANSWERS),
         ScriptedChatModel(VERDICTS),
-        on_question=lambda i, total, o: seen.append((i, total, o.question_id)),
+        on_progress=lambda stage, i, total, o: seen.append((stage, i, total, o.question_id)),
     )
 
-    assert seen[0] == (1, 9, "q1")
-    assert seen[-1] == (9, 9, "q9")
+    assert seen[0] == ("answer", 1, 9, "q1")
+    assert seen[8] == ("answer", 9, 9, "q9")
+    assert seen[9] == ("judge", 1, 9, "q1")
+    assert seen[-1] == ("judge", 9, 9, "q9")
+    assert len(seen) == 18
 
 
 def test_summary_lists_failed_question_ids_by_type_and_unanswered_questions() -> None:

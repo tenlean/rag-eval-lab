@@ -1,6 +1,14 @@
 """Plain-text summaries of evaluation runs and comparisons, for the terminal."""
 
-from rag_eval_lab.answer_evaluation import AnswerEvalResult, AnswerSummary, QuestionOutcome
+from collections.abc import Callable
+from typing import Literal, NamedTuple
+
+from rag_eval_lab.answer_evaluation import (
+    AnswerEvalResult,
+    AnswerSummary,
+    ModelInfo,
+    QuestionOutcome,
+)
 from rag_eval_lab.config import Sampling
 from rag_eval_lab.evaluation import ModeResult
 from rag_eval_lab.failures import FAILURE_TYPES
@@ -46,6 +54,7 @@ def format_answers(result: AnswerEvalResult) -> list[str]:
         f"Answers from {pipeline_description(result)}, {summary.questions} questions:",
         judge_line(result),
         f"Sampling: {sampling_description(result)}.",
+        *gpu_lines(result),
         "",
     ]
     cited = f"{summary.citations} citations"
@@ -100,6 +109,43 @@ def sampling_description(result: AnswerEvalResult) -> str:
     return f"{answers} for the answers, {judge} for the judge"
 
 
+def gpu_lines(result: AnswerEvalResult) -> list[str]:
+    """How much of each local model was in GPU memory, e.g. "GPU memory: answers
+    qwen3:8b 5.6 of 6.6 GB (85%); judge ...". Empty when neither model is local."""
+    parts = [
+        f"{role} {info.model} {_gpu(info)}"
+        for role, info in (("answers", result.answer_model), ("judge", result.judge))
+        if info.gpu is not None
+    ]
+    return [f"GPU memory: {'; '.join(parts)}."] if parts else []
+
+
+def _gpu(info: ModelInfo) -> str:
+    if info.gpu is None:
+        return "unknown"
+    gpu = info.gpu
+    return f"{gpu.gpu_bytes / 1e9:.1f} of {gpu.size_bytes / 1e9:.1f} GB ({gpu.share:.0%})"
+
+
+def _gpu_mismatches(a: AnswerEvalResult, b: AnswerEvalResult) -> list[str]:
+    """A warning when the same model in the same role had a different share of GPU
+    memory on each side: its replies may then differ for that reason alone."""
+    warnings = []
+    for role, info_a, info_b in (
+        ("answer model", a.answer_model, b.answer_model),
+        ("judge", a.judge, b.judge),
+    ):
+        if info_a.label != info_b.label or info_a.gpu is None or info_b.gpu is None:
+            continue
+        share_a, share_b = f"{info_a.gpu.share:.0%}", f"{info_b.gpu.share:.0%}"
+        if share_a != share_b:
+            warnings.append(
+                f"The {role} {info_a.model} had {share_a} of its memory on the GPU for A "
+                f"and {share_b} for B, so a few of its replies may differ for that reason alone."
+            )
+    return warnings
+
+
 def _sampling(sampling: Sampling) -> str:
     if sampling == Sampling():
         return "the model's defaults (reruns may differ)"
@@ -144,7 +190,7 @@ def format_comparison(comparison: Comparison) -> list[str]:
         f"  A  {comparison.configs[0]}: {pipeline_description(answers_a)}",
         f"  B  {comparison.configs[1]}: {pipeline_description(answers_b)}",
     ]
-    if answers_a.judge == answers_b.judge:
+    if answers_a.judge.label == answers_b.judge.label:
         line = f"Faithfulness judged by {answers_a.judge.label} for both."
         own = [side for side, r in (("A", answers_a), ("B", answers_b)) if r.judge_is_answer_model]
         if own:
@@ -164,23 +210,39 @@ def format_comparison(comparison: Comparison) -> list[str]:
         lines.append(f"Sampling: {sampling_a}, on both sides.")
     else:
         lines += [f"Sampling for A: {sampling_a}.", f"Sampling for B: {sampling_b}."]
+    lines += [
+        f"{side}: {line}"
+        for side, r in (("A", answers_a), ("B", answers_b))
+        for line in gpu_lines(r)
+    ]
+    lines += _gpu_mismatches(answers_a, answers_b)
     lines.append("")
 
     rows = [
-        *_retrieval_rows(_pipeline_mode(a, answers_a), _pipeline_mode(b, answers_b)),
-        *_answer_rows(answers_a.summary, answers_b.summary),
+        *retrieval_rows([pipeline_mode(a), pipeline_mode(b)]),
+        *answer_rows([answers_a.summary, answers_b.summary]),
     ]
-    lines += _table(["metric", "A", "B", "B-A"], [_comparison_row(*row) for row in rows])
+    lines += _table(["metric", "A", "B", "B-A"], [_comparison_row(row) for row in rows])
     return lines
 
 
 Value = float | int | None
-ComparisonRow = tuple[str, Value, Value, str]
-"""Metric name, A's value, B's value, and the format: "score", "count", "seconds" or "usd"."""
+Kind = Literal["score", "count", "seconds", "usd"]
 
 
-def _pipeline_mode(run: RunResult, answers: AnswerEvalResult) -> ModeResult | None:
-    """The retrieval variant the answers were made from, if the run measured it."""
+class MetricRow(NamedTuple):
+    """One metric for one or more runs, side by side."""
+
+    name: str
+    values: list[Value]
+    kind: Kind
+
+
+def pipeline_mode(run: RunResult) -> ModeResult | None:
+    """The retrieval variant the run's answers were made from, if the run measured it."""
+    answers = run.answers
+    if answers is None:
+        return None
     reranked = answers.reranker is not None
     return next(
         (m for m in run.modes if m.mode == answers.mode and (m.reranker is not None) == reranked),
@@ -188,53 +250,59 @@ def _pipeline_mode(run: RunResult, answers: AnswerEvalResult) -> ModeResult | No
     )
 
 
-def _retrieval_rows(a: ModeResult | None, b: ModeResult | None) -> list[ComparisonRow]:
-    if a is None or b is None:
+def retrieval_rows(modes: list[ModeResult | None]) -> list[MetricRow]:
+    """recall@k, MRR and nDCG@10 per run; none unless every run measured its variant."""
+    present = [mode for mode in modes if mode is not None]
+    if len(present) < len(modes) or not present:
         return []
-    rows: list[ComparisonRow] = [
-        (f"recall@{k}", a.overall.recall_at[k], b.overall.recall_at.get(k), "score")
-        for k in sorted(a.overall.recall_at)
+    rows = [
+        MetricRow(f"recall@{k}", [m.overall.recall_at.get(k) for m in present], "score")
+        for k in sorted(present[0].overall.recall_at)
     ]
     rows += [
-        ("MRR", a.overall.mrr, b.overall.mrr, "score"),
-        ("nDCG@10", a.overall.ndcg_at_10, b.overall.ndcg_at_10, "score"),
+        MetricRow("MRR", [m.overall.mrr for m in present], "score"),
+        MetricRow("nDCG@10", [m.overall.ndcg_at_10 for m in present], "score"),
     ]
     return rows
 
 
-def _answer_rows(a: AnswerSummary, b: AnswerSummary) -> list[ComparisonRow]:
-    rows: list[ComparisonRow] = [
-        ("answered", a.answered, b.answered, "count"),
-        ("said not found", a.abstained, b.abstained, "count"),
-        ("citation validity", a.citation_validity, b.citation_validity, "score"),
-        ("faithfulness", a.faithfulness, b.faithfulness, "score"),
-        ("abstention precision", a.abstention_precision, b.abstention_precision, "score"),
-        ("abstention recall", a.abstention_recall, b.abstention_recall, "score"),
-        ("passed", a.passed, b.passed, "count"),
-        ("failed", a.failed, b.failed, "count"),
+def answer_rows(summaries: list[AnswerSummary]) -> list[MetricRow]:
+    """Every answer metric, failure count, latency, token and cost figure, per run."""
+
+    def row(name: str, kind: Kind, value: Callable[[AnswerSummary], Value]) -> MetricRow:
+        return MetricRow(name, [value(summary) for summary in summaries], kind)
+
+    return [
+        row("answered", "count", lambda s: s.answered),
+        row("said not found", "count", lambda s: s.abstained),
+        row("citation validity", "score", lambda s: s.citation_validity),
+        row("faithfulness", "score", lambda s: s.faithfulness),
+        row("abstention precision", "score", lambda s: s.abstention_precision),
+        row("abstention recall", "score", lambda s: s.abstention_recall),
+        row("passed", "count", lambda s: s.passed),
+        row("failed", "count", lambda s: s.failed),
+        *[MetricRow(f"  {f}", [s.failures[f] for s in summaries], "count") for f in FAILURE_TYPES],
+        row("not answered (errors)", "count", lambda s: s.errors),
+        row("s per question", "seconds", lambda s: s.mean_latency_ms / 1000),
+        row("answer tokens in", "count", lambda s: s.answer_input_tokens),
+        row("answer tokens out", "count", lambda s: s.answer_output_tokens),
+        row("judge tokens in", "count", lambda s: s.judge_input_tokens),
+        row("judge tokens out", "count", lambda s: s.judge_output_tokens),
+        row("cost (USD)", "usd", lambda s: s.total_cost_usd),
     ]
-    rows += [
-        (f"  {failure}", a.failures[failure], b.failures[failure], "count")
-        for failure in FAILURE_TYPES
+
+
+def _comparison_row(row: MetricRow) -> list[str]:
+    a, b = row.values
+    return [
+        row.name,
+        format_value(a, row.kind),
+        format_value(b, row.kind),
+        difference(a, b, row.kind),
     ]
-    rows += [
-        ("not answered (errors)", a.errors, b.errors, "count"),
-        ("s per question", a.mean_latency_ms / 1000, b.mean_latency_ms / 1000, "seconds"),
-        ("answer tokens in", a.answer_input_tokens, b.answer_input_tokens, "count"),
-        ("answer tokens out", a.answer_output_tokens, b.answer_output_tokens, "count"),
-        ("judge tokens in", a.judge_input_tokens, b.judge_input_tokens, "count"),
-        ("judge tokens out", a.judge_output_tokens, b.judge_output_tokens, "count"),
-        ("cost (USD)", a.total_cost_usd, b.total_cost_usd, "usd"),
-    ]
-    return rows
 
 
-def _comparison_row(name: str, a: Value, b: Value, kind: str) -> list[str]:
-    difference = "" if a is None or b is None else _format_difference(b - a, kind)
-    return [name, _format_value(a, kind), _format_value(b, kind), difference]
-
-
-def _format_value(value: Value, kind: str) -> str:
+def format_value(value: Value, kind: Kind) -> str:
     if value is None:
         return "n/a"
     if kind == "count":
@@ -246,7 +314,11 @@ def _format_value(value: Value, kind: str) -> str:
     return f"{value:.3f}"
 
 
-def _format_difference(value: float, kind: str) -> str:
+def difference(a: Value, b: Value, kind: Kind) -> str:
+    """b - a with a sign, or "" if either is unknown."""
+    if a is None or b is None:
+        return ""
+    value = b - a
     if kind == "count":
         return f"{int(value):+,}"
     if kind == "seconds":

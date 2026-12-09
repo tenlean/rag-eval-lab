@@ -1,0 +1,8 @@
+# rag.toml with answers written by llama3.1:8b (`ollama pull llama3.1:8b`)
+# instead of qwen3:8b. The judge stays the one in rag.toml, so both sides of
+#   rag eval --compare rag.toml configs/llama.toml
+# are scored by the same judge.
+extends = "../rag.toml"
+
+[ollama]
+model = "llama3.1:8b"

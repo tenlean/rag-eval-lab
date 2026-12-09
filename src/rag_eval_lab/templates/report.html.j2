@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Failure report: {{ page.title }}</title>
+<style>
+:root {
+  --bg: #fbfbfa; --surface: #ffffff; --text: #1d1d1f; --muted: #5f6368; --border: #dcdcd7;
+  --accent: #2b5fb4; --good: #1f7a3d; --good-bg: #e7f4ea; --bad: #b3261e; --bad-bg: #fbe9e7;
+  --warn-bg: #fff4d6; --warn: #7a5300; --code-bg: #f3f3f0;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #151517; --surface: #1e1e21; --text: #e8e8ea; --muted: #a3a3aa; --border: #35353a;
+    --accent: #8ab4f8; --good: #81c995; --good-bg: #1d3325; --bad: #f28b82; --bad-bg: #3b1f1d;
+    --warn-bg: #3a3120; --warn: #f5d38a; --code-bg: #2a2a2e;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 1100px; margin: 0 auto; padding: 32px 16px 64px; }
+h1 { font-size: 1.7rem; margin: 0 0 4px; }
+h2 { font-size: 1.3rem; margin: 40px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+h3 { font-size: 1.05rem; margin: 28px 0 8px; }
+h4 { font-size: .9rem; margin: 14px 0 6px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+p { margin: 6px 0; }
+a { color: var(--accent); }
+.subtitle, .muted { color: var(--muted); }
+nav { margin: 16px 0 0; font-size: .95rem; }
+nav a { margin-right: 14px; }
+code, .id { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .86em; }
+.table-wrap { overflow-x: auto; }
+table { border-collapse: collapse; background: var(--surface); border: 1px solid var(--border); margin: 8px 0; }
+th, td { padding: 5px 10px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+th { font-weight: 600; background: var(--code-bg); }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+tr.sub td:first-child { padding-left: 26px; }
+tr.delta td { color: var(--muted); font-style: italic; }
+.callout { background: var(--warn-bg); color: var(--warn); padding: 8px 12px; border-radius: 6px; margin: 10px 0; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; margin: 14px 0; }
+.card header { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; }
+.card header .question { font-weight: 600; flex: 1 1 400px; }
+.tag { display: inline-block; padding: 1px 7px; border-radius: 10px; font-size: .8rem; background: var(--code-bg); }
+.tag.fail { background: var(--bad-bg); color: var(--bad); }
+.tag.ok { background: var(--good-bg); color: var(--good); }
+.answer { background: var(--code-bg); padding: 8px 12px; border-radius: 6px; white-space: pre-wrap; }
+.cite { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .82em;
+  padding: 0 3px; border-radius: 4px; background: var(--good-bg); color: var(--good); }
+.cite.invalid { background: var(--bad-bg); color: var(--bad); text-decoration: underline wavy; }
+ul.claims { list-style: none; padding: 0; margin: 4px 0; }
+ul.claims li { padding: 4px 0 4px 26px; position: relative; }
+ul.claims li::before { position: absolute; left: 4px; font-weight: 700; }
+ul.claims li.yes::before { content: "✓"; color: var(--good); }
+ul.claims li.no::before { content: "✗"; color: var(--bad); }
+ul.claims li.no { background: var(--bad-bg); border-radius: 4px; }
+.reason { color: var(--muted); font-size: .92em; }
+details { margin: 2px 0; }
+details summary { cursor: pointer; color: var(--accent); font-size: .9em; }
+details pre { white-space: pre-wrap; background: var(--code-bg); padding: 8px 10px; border-radius: 6px;
+  font-size: .85em; max-height: 340px; overflow: auto; }
+.mark { font-weight: 600; }
+.bar { display: inline-block; height: 9px; background: var(--bad); border-radius: 2px; vertical-align: middle; margin-left: 6px; opacity: .7; }
+footer { margin-top: 48px; font-size: .9em; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+<h1>Failure report</h1>
+<p class="subtitle">{{ page.title }}</p>
+<p class="subtitle">{{ page.subtitle }}</p>
+<nav>
+  <a href="#setup">Setup</a>
+  {% if page.summary %}<a href="#summary">Summary</a><a href="#failure-types">Failure types</a>{% endif %}
+  {% if page.retrieval %}<a href="#reranking">Reranking</a>{% endif %}
+  {% if page.changed %}<a href="#changed">Changed</a>{% endif %}
+  {% for side in page.sides %}{% if side.answers %}<a href="#failures-{{ side.key }}">Failures{% if side.name %} ({{ side.name }}){% endif %}</a>{% endif %}{% endfor %}
+</nav>
+
+{% for note in page.notes %}<p class="callout">{{ note }}</p>{% endfor %}
+
+<h2 id="setup">Setup</h2>
+{% macro table(t) %}
+<div class="table-wrap"><table>
+  <thead><tr>{% for cell in t.header %}<th{% if not loop.first %} class="num"{% endif %}>{{ cell }}</th>{% endfor %}</tr></thead>
+  <tbody>
+  {% for row in t.rows %}
+    <tr{% if t.row_classes and t.row_classes[loop.index0] %} class="{{ t.row_classes[loop.index0] }}"{% endif %}>
+      {% for cell in row %}<td{% if not loop.first %} class="num"{% endif %}>{{ cell }}</td>{% endfor %}
+    </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% endmacro %}
+<div class="table-wrap"><table>
+  {% if page.sides|length > 1 %}<thead><tr>{% for cell in page.setup.header %}<th>{{ cell }}</th>{% endfor %}</tr></thead>{% endif %}
+  <tbody>
+  {% for row in page.setup.rows %}
+    <tr><th>{{ row[0] }}</th>{% for cell in row[1:] %}<td>{{ cell }}</td>{% endfor %}</tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% for warning in page.warnings %}<p class="callout">{{ warning }}</p>{% endfor %}
+
+{% if page.summary %}
+<h2 id="summary">Summary</h2>
+<p class="muted">Retrieval metrics are for the retrieval the answers used. Every failed question has exactly one
+failure type: the earliest stage of the pipeline that went wrong.</p>
+{{ table(page.summary) }}
+
+<h2 id="failure-types">Failures by type</h2>
+<div class="table-wrap"><table>
+  <thead><tr><th>type</th><th>meaning</th>{% for side in page.sides %}<th class="num">{{ side.name or "count" }}</th>{% endfor %}</tr></thead>
+  <tbody>
+  {% for row in page.failure_counts %}
+    <tr>
+      <td><code>{{ row.failure }}</code></td>
+      <td>{{ row.meaning }}</td>
+      {% for count, anchor in row.counts %}
+      <td class="num">{% if anchor %}<a href="#{{ anchor }}">{{ count }}</a>{% else %}{{ count }}{% endif %}<span class="bar" style="width: {{ count * 6 }}px"></span></td>
+      {% endfor %}
+    </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% endif %}
+
+{% if page.retrieval %}
+<h2 id="reranking">Reranking: before and after</h2>
+<p class="muted">Every retrieval mode over the answerable questions, with and without the cross-encoder
+reranking the first-stage candidates.</p>
+{% for caption, t in page.retrieval %}
+  {% if caption %}<h3>{{ caption }}</h3>{% endif %}
+  {{ table(t) }}
+{% endfor %}
+{% endif %}
+
+{% if page.changed %}
+<h2 id="changed">Questions that ended differently</h2>
+<div class="table-wrap"><table>
+  <thead><tr><th>question</th><th>A</th><th>B</th></tr></thead>
+  <tbody>
+  {% for row in page.changed %}
+    <tr>
+      <td><span class="id">{{ row.question_id }}</span> {{ row.question }}</td>
+      {% for status, anchor in row.outcomes %}
+      <td>{% if anchor %}<a href="#{{ anchor }}"><span class="tag fail">{{ status }}</span></a>{% else %}<span class="tag ok">{{ status }}</span>{% endif %}</td>
+      {% endfor %}
+    </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% endif %}
+
+{% macro chunk_text(text, label="text") %}
+{% if text is not none %}<details><summary>{{ label }}</summary><pre>{{ text }}</pre></details>{% endif %}
+{% endmacro %}
+
+{% macro card(c) %}
+<article class="card" id="{{ c.anchor }}">
+  <header>
+    <span class="id">{{ c.outcome.question_id }}</span>
+    <span class="question">{{ c.outcome.question }}</span>
+    <span class="tag">{{ c.outcome.type }}</span>
+    <span class="tag fail">{{ c.status }}</span>
+  </header>
+  <p><span class="mark">Why:</span> {{ c.reason }}</p>
+  {% if c.other_problems %}<p class="muted">Also found: {% for p in c.other_problems %}<code>{{ p }}</code>{% if not loop.last %}, {% endif %}{% endfor %}</p>{% endif %}
+
+  <h4>Expected</h4>
+  {% if c.expected %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>chunk</th><th class="num">among candidates</th><th class="num">given to the model</th></tr></thead>
+    <tbody>
+    {% for e in c.expected %}
+      <tr>
+        <td><span class="id">{{ e.chunk_id }}</span>{{ chunk_text(e.text) }}</td>
+        <td class="num">{{ "#%d" % e.candidate_rank if e.candidate_rank is not none else "no" }}</td>
+        <td class="num">{{ "yes, #%d" % e.given_rank if e.given_rank is not none else "no" }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  <p class="muted">Nothing: the documents can't answer this question, so the right reply is "not found".</p>
+  {% endif %}
+
+  <h4>Given to the model</h4>
+  {% set reranked = c.retrieved | selectattr("first_stage_rank") | list %}
+  <div class="table-wrap"><table>
+    <thead><tr><th class="num">rank</th><th>chunk</th><th class="num">score</th>{% if reranked %}<th class="num">first-stage rank</th>{% endif %}<th></th></tr></thead>
+    <tbody>
+    {% for r in c.retrieved %}
+      <tr>
+        <td class="num">{{ r.rank }}</td>
+        <td><span class="id">{{ r.chunk_id }}</span>{{ chunk_text(r.text) }}{% if r.changed %}<span class="tag fail">changed since the run</span>{% endif %}</td>
+        <td class="num">{{ "%.3f" % r.score }}</td>
+        {% if reranked %}<td class="num">{{ r.first_stage_rank if r.first_stage_rank is not none else "" }}</td>{% endif %}
+        <td>{% if r.expected %}<span class="tag ok">expected</span> {% endif %}{% if r.cited %}<span class="tag">cited</span>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+
+  {% if c.answer_status %}
+  <h4>Answer ({{ c.answer_status }})</h4>
+  <div class="answer">{% for s in c.answer %}{% if s.citations %}{% for chunk_id, valid in s.citations %}<span class="cite{% if not valid %} invalid{% endif %}" title="{{ 'given to the model' if valid else 'never given to the model' }}">[c:{{ chunk_id }}]</span>{% endfor %}{% else %}{{ s.text }}{% endif %}{% endfor %}</div>
+  {% endif %}
+
+  {% if c.claims %}
+  <h4>Judge</h4>
+  <ul class="claims">
+    {% for claim in c.claims %}
+    <li class="{{ 'yes' if claim.supported else 'no' }}">{{ claim.claim }}<br><span class="reason">{{ claim.reason }}</span></li>
+    {% endfor %}
+  </ul>
+  {% elif c.judge_note %}
+  <h4>Judge</h4>
+  <p class="muted">{{ c.judge_note }}</p>
+  {% endif %}
+</article>
+{% endmacro %}
+
+{% for side in page.sides %}
+{% if side.answers %}
+<h2 id="failures-{{ side.key }}">Failures{% if side.name %}: {{ side.title }}{% endif %}</h2>
+{% for failure, cards in side.cards.items() %}
+  {% if cards %}
+  <h3><code>{{ failure }}</code> ({{ cards|length }})</h3>
+  {% for c in cards %}{{ card(c) }}{% endfor %}
+  {% endif %}
+{% endfor %}
+{% if side.errored %}
+  <h3>Not answered ({{ side.errored|length }})</h3>
+  {% for c in side.errored %}{{ card(c) }}{% endfor %}
+{% endif %}
+{% if not side.errored and side.answers.summary.failed == 0 %}<p>No question failed.</p>{% endif %}
+{% else %}
+<p class="callout">{% if side.name %}{{ side.name }}: {% endif %}This run measured retrieval only, so there are no answers or failures to show. Run <code>rag eval</code> without <code>--retrieval-only</code>.</p>
+{% endif %}
+{% endfor %}
+
+<footer>
+  <p>Made by <code>rag report</code> from <code>{{ page.source_name }}</code>. Chunk text is read from the index when
+  the report is made; a chunk whose text no longer matches what the model saw is marked.</p>
+</footer>
+</main>
+</body>
+</html>
