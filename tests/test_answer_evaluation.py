@@ -418,6 +418,9 @@ def test_comparison_warns_when_a_model_had_a_different_gpu_share_on_each_side() 
         "The judge judge-model had 75% of its memory on the GPU for A and 88% for B, "
         "so a few of its replies may differ for that reason alone." in differ
     )
+    # A different GPU share doesn't make it a different judge.
+    assert "Faithfulness judged by judge-model via ollama for both." in differ
+    assert not any("The judges differ" in line for line in differ)
 
 
 def test_progress_is_reported_after_each_question_in_each_pass() -> None:

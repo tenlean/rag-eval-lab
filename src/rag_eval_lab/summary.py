@@ -190,7 +190,7 @@ def format_comparison(comparison: Comparison) -> list[str]:
         f"  A  {comparison.configs[0]}: {pipeline_description(answers_a)}",
         f"  B  {comparison.configs[1]}: {pipeline_description(answers_b)}",
     ]
-    if answers_a.judge == answers_b.judge:
+    if answers_a.judge.label == answers_b.judge.label:
         line = f"Faithfulness judged by {answers_a.judge.label} for both."
         own = [side for side, r in (("A", answers_a), ("B", answers_b)) if r.judge_is_answer_model]
         if own:
