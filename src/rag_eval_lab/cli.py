@@ -19,13 +19,7 @@ from rag_eval_lab.config import (
 from rag_eval_lab.dataset import DatasetError, check_against_index, load_dataset
 from rag_eval_lab.devices import DeviceError
 from rag_eval_lab.embedding import EmbeddingError
-from rag_eval_lab.evaluation import (
-    RerankStage,
-    RunResult,
-    describe_run,
-    evaluate_retrieval,
-    save_run,
-)
+from rag_eval_lab.evaluation import RerankStage, evaluate_retrieval
 from rag_eval_lab.indexing import HEADING_SEPARATOR
 from rag_eval_lab.ingest import IngestError, ingest_directory, load_chunks
 from rag_eval_lab.loaders import normalize_whitespace
@@ -38,6 +32,7 @@ from rag_eval_lab.reranking import RerankError
 from rag_eval_lab.reranking import retrieve as retrieve_with_rerank
 from rag_eval_lab.retrieval import Hit, RetrievalError, RetrievalResult, SearchIndex
 from rag_eval_lab.review import review_dataset
+from rag_eval_lab.runs import RunResult, describe_run, save_run
 from rag_eval_lab.summary import format_run
 from rag_eval_lab.vector_store import VectorIndexError
 

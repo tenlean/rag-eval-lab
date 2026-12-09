@@ -1,6 +1,7 @@
 """Plain-text summary of an evaluation run, for the terminal."""
 
-from rag_eval_lab.evaluation import ModeResult, RunResult
+from rag_eval_lab.evaluation import ModeResult
+from rag_eval_lab.runs import RunResult
 
 
 def format_run(result: RunResult, breakdown_k: int) -> list[str]:
