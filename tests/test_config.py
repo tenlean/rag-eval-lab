@@ -85,3 +85,41 @@ def test_missing_file_gives_clear_error(tmp_path: Path) -> None:
 def test_malformed_toml_gives_clear_error(tmp_path: Path) -> None:
     with pytest.raises(ConfigError, match="Could not parse"):
         load_settings(write_config(tmp_path, "[chunking\n"))
+
+
+def test_generation_settings_are_read_per_provider(tmp_path: Path) -> None:
+    """R11.2: the provider is a config value, and each provider names its own model."""
+    path = write_config(
+        tmp_path,
+        '[embedding]\nmodel = "some/model"\n'
+        '[generation]\nprovider = "anthropic"\nmax_tokens = 1000\n'
+        '[ollama]\nmodel = "local-model"\n'
+        '[anthropic]\nmodel = "claude-model"\neffort = "medium"\n'
+        '[anthropic.prices."claude-model"]\ninput = 1.0\noutput = 5.0\n'
+        "cache_write = 1.25\ncache_read = 0.1\n",
+    )
+
+    settings = load_settings(path)
+
+    assert settings.generation.provider == "anthropic"
+    assert settings.generation.max_tokens == 1000
+    assert settings.ollama is not None and settings.ollama.model == "local-model"
+    assert settings.anthropic is not None and settings.anthropic.effort == "medium"
+    assert settings.anthropic.prices["claude-model"].output == 5.0
+
+
+def test_generation_sections_are_optional_for_retrieval_only_use(tmp_path: Path) -> None:
+    """ingest, eval and review never call a model, so they don't need provider settings."""
+    settings = load_settings(write_config(tmp_path, '[embedding]\nmodel = "some/model"\n'))
+
+    assert settings.generation.provider == "ollama"
+    assert settings.ollama is None
+
+
+def test_unknown_provider_is_rejected(tmp_path: Path) -> None:
+    path = write_config(
+        tmp_path, '[embedding]\nmodel = "some/model"\n[generation]\nprovider = "openai"\n'
+    )
+
+    with pytest.raises(ConfigError, match="provider"):
+        load_settings(path)

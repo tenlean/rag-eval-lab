@@ -1,0 +1,120 @@
+"""Tests for the Ollama provider (R11.1, R11.3, R11.5), with a fake Ollama client."""
+
+from itertools import count
+from typing import Any
+
+import httpx
+import ollama
+import pytest
+
+from rag_eval_lab.config import GenerationSettings, OllamaSettings
+from rag_eval_lab.providers.base import ProviderError, ProviderUnavailableError
+from rag_eval_lab.providers.ollama_provider import OllamaChatModel
+
+SCHEMA = {"type": "object", "properties": {"answer": {"type": "string"}}}
+
+
+class FakeOllamaClient:
+    """Records each chat request and replies with a canned response, or raises."""
+
+    def __init__(
+        self, response: ollama.ChatResponse | None = None, error: Exception | None = None
+    ) -> None:
+        self.response = response or reply('{"answer": "hi"}')
+        self.error = error
+        self.requests: list[dict[str, Any]] = []
+
+    def chat(self, **request: Any) -> ollama.ChatResponse:
+        self.requests.append(request)
+        if self.error is not None:
+            raise self.error
+        return self.response
+
+
+def reply(content: str, done_reason: str = "stop") -> ollama.ChatResponse:
+    return ollama.ChatResponse(
+        message=ollama.Message(role="assistant", content=content),
+        prompt_eval_count=120,
+        eval_count=30,
+        done=True,
+        done_reason=done_reason,
+    )
+
+
+def make_model(client: FakeOllamaClient, think: bool = False) -> OllamaChatModel:
+    clock = count(start=0.0, step=0.25)  # each call to the clock advances 250 ms
+    return OllamaChatModel(
+        OllamaSettings(model="qwen3:8b", think=think, context_tokens=4096),
+        GenerationSettings(max_tokens=500),
+        client=client,  # type: ignore[arg-type]
+        clock=lambda: next(clock),
+    )
+
+
+def test_complete_sends_prompts_schema_and_limits() -> None:
+    """R11.1: the request carries both prompts, the JSON schema and the configured limits."""
+    client = FakeOllamaClient()
+
+    make_model(client, think=True).complete("system text", "user text", SCHEMA)
+
+    [request] = client.requests
+    assert request["model"] == "qwen3:8b"
+    assert request["messages"] == [
+        {"role": "system", "content": "system text"},
+        {"role": "user", "content": "user text"},
+    ]
+    assert request["format"] == SCHEMA
+    assert request["think"] is True
+    assert request["options"] == {"num_ctx": 4096, "num_predict": 500}
+
+
+def test_complete_records_tokens_latency_and_zero_cost() -> None:
+    """R11.3: a local call records its tokens and latency, and costs nothing."""
+    response = make_model(FakeOllamaClient()).complete("s", "u", SCHEMA)
+
+    assert response.text == '{"answer": "hi"}'
+    call = response.call
+    assert (call.provider, call.model, call.served_by) == ("ollama", "qwen3:8b", "qwen3:8b")
+    assert (call.input_tokens, call.output_tokens) == (120, 30)
+    assert call.latency_ms == 250.0
+    assert call.cost_usd == 0.0
+
+
+def test_server_not_running_explains_how_to_start_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """R11.5: Ollama not running gives a clear instruction, not a traceback."""
+    monkeypatch.setenv("OLLAMA_HOST", "http://gpu-box:11434")
+    client = FakeOllamaClient(error=ConnectionError("Failed to connect to Ollama."))
+
+    with pytest.raises(ProviderUnavailableError, match="ollama serve") as error:
+        make_model(client).complete("s", "u", SCHEMA)
+    assert "http://gpu-box:11434" in str(error.value)
+
+
+def test_missing_model_explains_how_to_pull_it() -> None:
+    """R11.5: a model that isn't pulled names the command that fixes it."""
+    error = ollama.ResponseError('model "qwen3:8b" not found, try pulling it first', 404)
+
+    with pytest.raises(ProviderUnavailableError, match="ollama pull qwen3:8b"):
+        make_model(FakeOllamaClient(error=error)).complete("s", "u", SCHEMA)
+
+
+def test_other_server_errors_are_reported() -> None:
+    error = ollama.ResponseError("out of memory", 500)
+
+    with pytest.raises(ProviderError, match="out of memory"):
+        make_model(FakeOllamaClient(error=error)).complete("s", "u", SCHEMA)
+
+
+def test_timeout_is_reported() -> None:
+    client = FakeOllamaClient(error=httpx.ReadTimeout("timed out"))
+
+    with pytest.raises(ProviderError, match="timeout_seconds"):
+        make_model(client).complete("s", "u", SCHEMA)
+
+
+def test_answer_cut_off_by_max_tokens_is_an_error() -> None:
+    """A truncated reply would be invalid JSON; say why instead."""
+    client = FakeOllamaClient(response=reply('{"answer": "and th', done_reason="length"))
+
+    with pytest.raises(ProviderError, match="max_tokens"):
+        make_model(client).complete("s", "u", SCHEMA)

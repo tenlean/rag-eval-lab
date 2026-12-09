@@ -7,9 +7,11 @@ from typing import Annotated, Any, NoReturn
 import typer
 
 from rag_eval_lab import __version__
+from rag_eval_lab.answering import NOT_FOUND_TEXT, Answer, AnswerError, answer_question
 from rag_eval_lab.config import (
     DEFAULT_CONFIG_PATH,
     ConfigError,
+    ProviderName,
     RetrievalMode,
     Settings,
     load_settings,
@@ -30,6 +32,8 @@ from rag_eval_lab.loaders import normalize_whitespace
 from rag_eval_lab.loading import ModelLoader
 from rag_eval_lab.log import configure_logging, timed
 from rag_eval_lab.models import Chunk
+from rag_eval_lab.providers import create_chat_model
+from rag_eval_lab.providers.base import ProviderError
 from rag_eval_lab.reranking import RerankError
 from rag_eval_lab.reranking import retrieve as retrieve_with_rerank
 from rag_eval_lab.retrieval import Hit, RetrievalError, RetrievalResult, SearchIndex
@@ -120,17 +124,18 @@ def ingest(
 
 @app.command()
 def ask(
-    question: Annotated[str, typer.Argument(help="The question to search the documents for.")],
+    question: Annotated[str, typer.Argument(help="The question to answer from the documents.")],
     config: ConfigOption = DEFAULT_CONFIG_PATH,
     mode: Annotated[
         RetrievalMode | None,
         typer.Option(help="vector, bm25 or hybrid. Overrides retrieval.mode."),
     ] = None,
     k: Annotated[
-        int | None, typer.Option("-k", help="How many chunks to return. Overrides retrieval.k.")
+        int | None, typer.Option("-k", help="How many chunks to use. Overrides retrieval.k.")
     ] = None,
     explain: Annotated[
-        bool, typer.Option("--explain", help="Show scores, ranks and each chunk's full text.")
+        bool,
+        typer.Option("--explain", help="Also show the retrieved chunks, with scores and ranks."),
     ] = False,
     rerank: Annotated[
         bool | None,
@@ -138,17 +143,43 @@ def ask(
             "--rerank/--no-rerank", help="Rerank the candidates. Overrides rerank.enabled."
         ),
     ] = None,
+    provider: Annotated[
+        ProviderName | None,
+        typer.Option(help="anthropic or ollama. Overrides generation.provider."),
+    ] = None,
+    model: Annotated[
+        str | None, typer.Option(help="Model name. Overrides the provider's configured model.")
+    ] = None,
+    retrieve_only: Annotated[
+        bool,
+        typer.Option("--retrieve-only", help="Only show the retrieved chunks; no model is called."),
+    ] = False,
+    as_json: Annotated[
+        bool,
+        typer.Option("--json", help="Print the full answer record as JSON (R6.4)."),
+    ] = False,
     verbose: VerboseOption = False,
 ) -> None:
-    """Find the chunks most relevant to a question.
+    """Answer a question from the documents, citing the chunks it used (R6, R10).
 
-    Answer generation arrives in a later milestone; for now this shows what
-    would be passed to the model.
+    If the documents don't contain the answer, says so instead of guessing.
     """
     configure_logging(verbose)
-    settings = _load_settings_or_exit(
-        config, {"retrieval": {"mode": mode, "k": k}, "rerank": {"enabled": rerank}}
-    )
+    overrides: dict[str, dict[str, Any]] = {
+        "retrieval": {"mode": mode, "k": k},
+        "rerank": {"enabled": rerank},
+        "generation": {"provider": provider},
+    }
+    settings = _load_settings_or_exit(config, overrides)
+    if model is not None:
+        overrides[settings.generation.provider] = {"model": model}
+        settings = _load_settings_or_exit(config, overrides)
+    try:
+        # Created first, so a missing API key is reported before any slow retrieval work.
+        chat_model = None if retrieve_only else create_chat_model(settings)
+    except ProviderError as error:
+        _exit_with_error(str(error))
+
     models = ModelLoader(settings)
     get_reranker = models.reranker if settings.rerank.enabled else None
     try:
@@ -163,9 +194,31 @@ def ask(
                 settings,
                 get_reranker,
             )
-    except (RetrievalError, VectorIndexError, EmbeddingError, RerankError, DeviceError) as error:
+        if chat_model is not None:
+            with timed("generate"):
+                answer = answer_question(question, result, chat_model)
+    except (
+        RetrievalError,
+        VectorIndexError,
+        EmbeddingError,
+        RerankError,
+        DeviceError,
+        ProviderError,
+        AnswerError,
+    ) as error:
         _exit_with_error(str(error))
-    _print_result(result, explain)
+
+    if chat_model is None:
+        _print_result(result, explain)
+    elif as_json:
+        typer.echo(answer.model_dump_json(indent=2))
+    else:
+        if explain:
+            _print_result(result, explain=True)
+            typer.echo("")
+            typer.echo("-" * 72)
+            typer.echo("")
+        _print_answer(answer, {hit.chunk.id: hit for hit in result.hits})
 
 
 @app.command(name="eval")
@@ -281,6 +334,44 @@ def review(
     typer.echo(
         f"Accepted {summary.accepted}, skipped {summary.skipped}. "
         f"Checked by hand: {summary.checked} of {summary.total}. Saved to {questions_path}."
+    )
+
+
+def _print_answer(answer: Answer, hits: dict[str, Hit]) -> None:
+    """The answer, the chunks it cites, any citation problems, then what the call cost."""
+    if answer.status == "not_found":
+        typer.echo(NOT_FOUND_TEXT)
+        typer.echo(answer.text)
+    else:
+        typer.echo(answer.text)
+        cited = [citation.chunk_id for citation in answer.citations if citation.valid]
+        if cited:
+            typer.echo("")
+            typer.echo("Sources:")
+            for chunk_id in cited:
+                heading = HEADING_SEPARATOR.join(hits[chunk_id].chunk.heading_path)
+                typer.echo(f"  [c:{chunk_id}] {heading}".rstrip())
+    for chunk_id in answer.invalid_citations:
+        typer.echo(f"Warning: the answer cites {chunk_id}, which it was never given.")
+    if answer.uncited:
+        typer.echo("Warning: the answer cites no chunks, so it can't be checked.")
+    typer.echo("")
+    typer.echo(_describe_call(answer))
+
+
+def _describe_call(answer: Answer) -> str:
+    call = answer.call
+    if call is None:
+        return "No chunks were retrieved, so no model was called."
+    served = call.model if call.served_by == call.model else f"{call.served_by} (fallback)"
+    cost = (
+        f"${call.cost_usd:.4f}"
+        if call.cost_usd is not None
+        else f"cost unknown: no price for {call.served_by} in rag.toml"
+    )
+    return (
+        f"{served} via {call.provider} | {call.input_tokens:,} tokens in, "
+        f"{call.output_tokens:,} out | {call.latency_ms / 1000:.1f} s | {cost}"
     )
 
 

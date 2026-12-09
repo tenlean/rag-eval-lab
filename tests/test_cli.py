@@ -1,14 +1,15 @@
 """Tests for the command-line interface (R4.4, R7.4, R10, N5)."""
 
+import json
 from pathlib import Path
 
 import pytest
-from fakes import FakeEmbedder, FakeReranker
+from fakes import FakeChatModel, FakeEmbedder, FakeReranker
 from typer.testing import CliRunner, Result
 
-from rag_eval_lab import __version__, loading
+from rag_eval_lab import __version__, cli, loading
 from rag_eval_lab.cli import app
-from rag_eval_lab.config import ChunkingSettings
+from rag_eval_lab.config import ChunkingSettings, Settings
 from rag_eval_lab.dataset import (
     DatasetMeta,
     EvalQuestion,
@@ -148,7 +149,8 @@ def ingested(docs_dir: Path, config_path: Path) -> Path:
 
 
 def ask(config_path: Path, *args: str) -> Result:
-    return runner.invoke(app, ["ask", *args, "--config", str(config_path)])
+    """`ask` showing only what was retrieved, as it did before answers were generated."""
+    return runner.invoke(app, ["ask", *args, "--retrieve-only", "--config", str(config_path)])
 
 
 @pytest.mark.parametrize("mode", ["vector", "bm25", "hybrid"])
@@ -411,3 +413,181 @@ def test_eval_rerank_without_a_model_is_a_clear_error(ingested: Path) -> None:
 
     assert result.exit_code == 1
     assert "no rerank.model" in result.stderr
+
+
+GENERATION_SECTIONS = (
+    '[generation]\nprovider = "ollama"\n[ollama]\nmodel = "local-model"\n'
+    '[anthropic]\nmodel = "claude-model"\n'
+)
+
+
+@pytest.fixture
+def answering(ingested: Path) -> Path:
+    """The ingested config, with both providers configured."""
+    ingested.write_text(ingested.read_text() + GENERATION_SECTIONS, encoding="utf-8")
+    return ingested
+
+
+def fake_model(monkeypatch: pytest.MonkeyPatch, reply: str) -> list[Settings]:
+    """Make `ask` use a FakeChatModel; returns the settings each model was created with."""
+    created: list[Settings] = []
+
+    def create(settings: Settings) -> FakeChatModel:
+        created.append(settings)
+        return FakeChatModel(reply)
+
+    monkeypatch.setattr(cli, "create_chat_model", create)
+    return created
+
+
+def model_of(settings: Settings) -> str:
+    section = settings.ollama if settings.generation.provider == "ollama" else settings.anthropic
+    assert section is not None
+    return section.model
+
+
+def answer(config_path: Path, *args: str) -> Result:
+    return runner.invoke(app, ["ask", *args, "--config", str(config_path)])
+
+
+def first_chunk_id(config_path: Path) -> str:
+    return load_chunks(config_path.parent / "index")[0].id
+
+
+def test_ask_prints_a_cited_answer_with_its_sources(
+    answering: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M5 acceptance check (R6.1, R10): `ask` answers with inline citations and lists
+    the cited chunks with their headings and what the call cost."""
+    chunks = load_chunks(answering.parent / "index")
+    reply = json.dumps(
+        {"status": "answered", "answer": f"Widgets are small parts [c:{chunks[0].id}]."}
+    )
+    fake_model(monkeypatch, reply)
+
+    result = answer(answering, "What are widgets?", "--mode", "bm25", "-k", "10")
+
+    assert result.exit_code == 0, result.output
+    assert f"Widgets are small parts [c:{chunks[0].id}]." in result.stdout
+    assert "Sources:" in result.stdout
+    assert f"  [c:{chunks[0].id}] {' > '.join(chunks[0].heading_path)}" in result.stdout
+    assert "fake-chat-model via ollama" in result.stdout
+    assert "$0.0000" in result.stdout
+    assert "Warning" not in result.stdout
+
+
+def test_ask_abstains_explicitly(answering: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """M5 acceptance check (R6.2): an unanswerable question gets "not found", not a guess."""
+    reply = json.dumps({"status": "not_found", "answer": "The documents don't cover pricing."})
+    fake_model(monkeypatch, reply)
+
+    result = answer(answering, "How much do widgets cost?")
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout.startswith("Not found in the documents.\n")
+    assert "The documents don't cover pricing." in result.stdout
+    assert "Sources:" not in result.stdout
+
+
+def test_ask_flags_a_citation_of_a_chunk_it_was_never_given(
+    answering: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R6.3: an invalid citation stays in the answer and is called out."""
+    reply = json.dumps({"status": "answered", "answer": "Widgets [c:made-up.md#9]."})
+    fake_model(monkeypatch, reply)
+
+    result = answer(answering, "What are widgets?")
+
+    assert result.exit_code == 0, result.output
+    assert "Widgets [c:made-up.md#9]." in result.stdout
+    assert "Warning: the answer cites made-up.md#9, which it was never given." in result.stdout
+
+
+def test_ask_flags_an_answer_without_citations(
+    answering: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_model(monkeypatch, json.dumps({"status": "answered", "answer": "Widgets."}))
+
+    result = answer(answering, "What are widgets?")
+
+    assert "Warning: the answer cites no chunks" in result.stdout
+
+
+def test_ask_json_prints_the_full_answer_record(
+    answering: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R6.4: the record holds the provider, model, tokens, latency and chunks seen."""
+    chunk_id = first_chunk_id(answering)
+    reply = json.dumps({"status": "answered", "answer": f"Widgets [c:{chunk_id}]."})
+    fake_model(monkeypatch, reply)
+
+    result = answer(answering, "What are widgets?", "--json", "-k", "3")
+
+    assert result.exit_code == 0, result.output
+    record = json.loads(result.stdout)
+    assert record["status"] == "answered"
+    assert record["call"]["provider"] == "ollama"
+    assert record["call"]["model"] == "fake-chat-model"
+    assert record["call"]["input_tokens"] > 0
+    assert record["call"]["latency_ms"] == 12.5
+    assert len(record["chunks"]) == 3
+    assert record["retrieval"] == {"mode": "vector", "k": 3, "reranker": None}
+
+
+def test_ask_explain_shows_the_chunks_then_the_answer(
+    answering: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_model(monkeypatch, json.dumps({"status": "not_found", "answer": "Nothing."}))
+
+    result = answer(answering, "What are widgets?", "--explain")
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout.index("score=") < result.stdout.index("Not found in the documents.")
+
+
+def test_provider_and_model_flags_override_the_config(
+    answering: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R10, R11.2: --provider switches provider (and its model); --model overrides that model."""
+    created = fake_model(monkeypatch, json.dumps({"status": "not_found", "answer": "-"}))
+
+    answer(answering, "q")
+    answer(answering, "q", "--provider", "anthropic")
+    answer(answering, "q", "--provider", "anthropic", "--model", "claude-other")
+    answer(answering, "q", "--model", "local-other")
+
+    assert [(s.generation.provider, model_of(s)) for s in created] == [
+        ("ollama", "local-model"),
+        ("anthropic", "claude-model"),
+        ("anthropic", "claude-other"),
+        ("ollama", "local-other"),
+    ]
+
+
+def test_ask_without_an_api_key_explains_what_to_do(
+    answering: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R11.5: choosing Claude with no ANTHROPIC_API_KEY gives a clear error up front."""
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+
+    result = answer(answering, "What are widgets?", "--provider", "anthropic")
+
+    assert result.exit_code == 1
+    assert "Error: ANTHROPIC_API_KEY isn't set." in result.stderr
+    assert "--provider ollama" in result.stderr
+    assert "Traceback" not in result.output
+
+
+def test_ask_with_no_provider_configured_is_a_clear_error(ingested: Path) -> None:
+    result = answer(ingested, "What are widgets?")
+
+    assert result.exit_code == 1
+    assert "no [ollama] section" in result.stderr
+
+
+def test_ask_retrieve_only_calls_no_model(ingested: Path) -> None:
+    """Retrieval alone still works with no provider configured."""
+    result = ask(ingested, "delete a widget", "-k", "2")
+
+    assert result.exit_code == 0, result.output
+    assert "Top 2 of k=2 chunks" in result.stdout
