@@ -74,6 +74,11 @@ class ChatModel(Protocol):
         """Raises ProviderError (or a subclass) if the call fails."""
         ...
 
+    def reset(self) -> None:
+        """Drop anything earlier requests left behind that could change later replies,
+        so a run starts from the same state every time."""
+        ...
+
 
 def cost_usd(
     prices: TokenPrices | None,

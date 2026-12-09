@@ -23,6 +23,12 @@ class FakeOllamaClient:
         self.response = response or reply('{"answer": "hi"}')
         self.error = error
         self.requests: list[dict[str, Any]] = []
+        self.unloads: list[dict[str, Any]] = []
+
+    def generate(self, **request: Any) -> None:
+        if self.error is not None:
+            raise self.error
+        self.unloads.append(request)
 
     def chat(self, **request: Any) -> ollama.ChatResponse:
         self.requests.append(request)
@@ -98,6 +104,25 @@ def test_complete_leaves_the_models_sampling_defaults_when_unset() -> None:
     assert "temperature" not in request["options"]
     assert "seed" not in request["options"]
     assert model.sampling == Sampling()
+
+
+def test_reset_unloads_the_model_to_empty_the_prompt_cache() -> None:
+    """R8.4: Ollama reuses cached prompts, which can change a reply even at temperature 0,
+    so eval unloads the model before a run."""
+    client = FakeOllamaClient()
+
+    make_model(client).reset()
+
+    assert client.unloads == [{"model": "qwen3:8b", "keep_alive": 0}]
+
+
+def test_reset_leaves_an_unreachable_server_for_the_next_request_to_report() -> None:
+    client = FakeOllamaClient(error=ConnectionError("refused"))
+
+    make_model(client).reset()
+
+    with pytest.raises(ProviderUnavailableError, match="isn't running"):
+        make_model(client).complete("s", "u", SCHEMA)
 
 
 def test_complete_records_tokens_latency_and_zero_cost() -> None:

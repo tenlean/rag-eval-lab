@@ -98,6 +98,10 @@ class AnthropicChatModel:
             )
         return ChatResponse(text=_text_of(message), call=self._record(message, latency_ms))
 
+    def reset(self) -> None:
+        """Nothing to do: Claude models take no temperature or seed, so their replies
+        vary between runs whatever state the API is in."""
+
     def _record(self, message: BetaMessage, latency_ms: float) -> ModelCall:
         usage = message.usage
         return ModelCall(

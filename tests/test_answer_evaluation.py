@@ -335,6 +335,16 @@ def test_reranker_chooses_the_chunks_the_model_sees() -> None:
     assert result.reranker == "reversing-reranker"
 
 
+def test_both_models_are_reset_before_the_first_question() -> None:
+    """R8.4: a run starts from the same state every time, so reruns can match."""
+    answer_model = ScriptedChatModel(ANSWERS, model="answer-model")
+    judge = ScriptedChatModel(VERDICTS, model="judge-model")
+
+    evaluate_answers(DATASET, FakeSearcher(), PIPELINE, answer_model, judge)
+
+    assert (answer_model.resets, judge.resets) == (1, 1)
+
+
 def test_progress_is_reported_after_each_question() -> None:
     seen: list[tuple[int, int, str]] = []
 

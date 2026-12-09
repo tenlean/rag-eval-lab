@@ -86,6 +86,7 @@ class FakeChatModel:
     ) -> None:
         self.reply = reply
         self._sampling = sampling or Sampling()
+        self.resets = 0
         self.requests: list[tuple[str, str, JsonSchema]] = []
 
     @property
@@ -99,6 +100,9 @@ class FakeChatModel:
     @property
     def sampling(self) -> Sampling:
         return self._sampling
+
+    def reset(self) -> None:
+        self.resets += 1
 
     def complete(self, system: str, user: str, schema: JsonSchema) -> ChatResponse:
         self.requests.append((system, user, schema))
@@ -132,6 +136,7 @@ class ScriptedChatModel:
         self.cost_usd = cost_usd
         self._sampling = sampling or Sampling()
         self.requests: list[str] = []
+        self.resets = 0
 
     @property
     def provider(self) -> ProviderName:
@@ -144,6 +149,9 @@ class ScriptedChatModel:
     @property
     def sampling(self) -> Sampling:
         return self._sampling
+
+    def reset(self) -> None:
+        self.resets += 1
 
     def complete(self, system: str, user: str, schema: JsonSchema) -> ChatResponse:
         self.requests.append(user)

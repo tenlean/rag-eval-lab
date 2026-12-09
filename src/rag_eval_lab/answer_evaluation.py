@@ -14,8 +14,9 @@ refusal, a timeout) is recorded with its error and the run goes on; such
 questions are counted, but left out of the metrics. If the provider itself is
 unavailable, the run stops.
 
-Each model's temperature and seed are recorded with the result, so a report
-says whether rerunning it should give the same answers.
+Both models are reset before the first question and their temperature and
+seed are recorded with the result, so a report says whether rerunning it
+should give the same answers.
 """
 
 import hashlib
@@ -190,6 +191,8 @@ def evaluate_answers(
     Raises ProviderUnavailableError if either model's provider stops being available.
     """
     depth = max(pipeline.candidates, pipeline.k)
+    answer_model.reset()
+    judge.reset()
     if dataset.questions:
         # Untimed, so loading the retrieval models isn't counted against the first question.
         _final_chunks(

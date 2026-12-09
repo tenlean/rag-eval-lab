@@ -4,8 +4,14 @@ Ollama runs models on this machine, so calls are free: the cost is recorded as
 zero (R11.3). The answer's JSON shape is enforced by passing the schema as
 Ollama's `format`, which constrains what the model can generate. A temperature
 and seed, when set, are passed as options, so `eval` can make replies repeatable.
+
+Ollama's server keeps recent prompts in a cache while the model is loaded and
+reuses them, which changes the arithmetic slightly and so can change a reply
+even at temperature 0. `reset` unloads the model, which empties that cache (see
+docs/decisions/016-repeatable-eval-runs.md).
 """
 
+import contextlib
 import os
 import time
 from collections.abc import Callable
@@ -103,6 +109,12 @@ class OllamaChatModel:
                 cost_usd=0.0,
             ),
         )
+
+    def reset(self) -> None:
+        """Unload the model, emptying the server's prompt cache; the next request loads
+        it again. If Ollama can't be reached, the next request reports why."""
+        with contextlib.suppress(ConnectionError, ollama.ResponseError, httpx.TimeoutException):
+            self._client.generate(model=self.model, keep_alive=0)
 
     def _options(self) -> dict[str, Any]:
         """Context size and output limit, plus the temperature and seed when they're set."""
