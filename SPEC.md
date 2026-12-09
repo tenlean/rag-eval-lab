@@ -24,7 +24,7 @@ The point of the project is not just a working pipeline. It's **evidence**: numb
 | Generation model | Claude via the Anthropic Python SDK, or a local model served by Ollama | Behind a `ChatModel` interface (R11); provider and model name in config, never hard-coded |
 | Tests / lint | pytest, ruff, mypy (strict on `src/`) | |
 
-The whole system runs for free with a local model. Claude is optional and used for headline benchmark runs; `ANTHROPIC_API_KEY` is only needed when the provider is set to `anthropic`.
+The whole system runs for free with a local model, and every benchmark in this project is run locally. Claude is a supported, tested provider but is not benchmarked here; `ANTHROPIC_API_KEY` is only needed when the provider is set to `anthropic`.
 
 ## 3. Functional requirements
 
@@ -70,7 +70,7 @@ The whole system runs for free with a local model. Claude is optional and used f
 - R8.2 Answers: citation validity, faithfulness (is each claim supported by its cited chunk — LLM-judged, with the judge prompt in the repo), abstention precision and recall.
 - R8.3 Cost and latency per question and in total.
 - R8.4 Each eval run writes a results file with the config, git commit and timestamp, so runs can be compared.
-- R8.5 `eval --compare <config-a> <config-b>` runs the same question set under two configurations (for example a local model and Claude) and reports every metric and failure count side by side.
+- R8.5 `eval --compare <config-a> <config-b>` runs the same question set under two configurations (for example two local models, or reranking on and off) and reports every metric and failure count side by side.
 
 ### R9 Failure showcase
 - R9.1 Every failed question gets exactly one primary failure type:
@@ -117,4 +117,4 @@ Each milestone is one branch and one pull request, merged only when its acceptan
 | M4 | Reranking | `eval` shows a with/without reranking comparison |
 | M5 | Model providers (local and Claude), cited answer generation with abstention and citation checks | `ask` gives cited answers and abstains on unanswerable questions, with either provider |
 | M6 | Answer metrics, failure classification, model comparison | Every failed question has a failure type; `eval --compare` reports two configurations side by side |
-| M7 | HTML failure report and README write-up | `report` builds the page; README shows local-model and Claude results side by side and one example per failure type |
+| M7 | HTML failure report and README write-up | `report` builds the page; README shows two local configurations side by side and one example per failure type |

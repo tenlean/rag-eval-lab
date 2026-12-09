@@ -104,3 +104,12 @@ input = 2.00
 output = 10.00
 cache_write = 2.50
 cache_read = 0.20
+
+[judge]
+# The model that checks whether each answer's claims are supported by the
+# chunks it cites (faithfulness). Set apart from the answer model, so different
+# answer models can be scored by the same judge; its other settings come from
+# the provider's section above. A judge that also wrote the answers may grade
+# them too kindly. See docs/decisions/013-faithfulness-judge.md.
+provider = "ollama"
+model = "qwen3:8b"

@@ -1,5 +1,6 @@
 """Tests for choosing where neural models run (decision 010)."""
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ from rag_eval_lab.devices import (
     DeviceError,
     GpuOutOfMemoryError,
     describe_device,
+    release_cached_gpu_memory,
     resolve_device,
 )
 from rag_eval_lab.hub import load_cache_first
@@ -110,3 +112,14 @@ def test_forcing_cuda_never_falls_back(monkeypatch: pytest.MonkeyPatch, tmp_path
 
     with pytest.raises(GpuOutOfMemoryError):
         models.reranker()
+
+
+def test_releasing_gpu_memory_without_pytorch_loaded_does_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A CPU-only run never pays for importing PyTorch just to release memory."""
+    monkeypatch.delitem(sys.modules, "torch", raising=False)
+
+    release_cached_gpu_memory()
+
+    assert "torch" not in sys.modules

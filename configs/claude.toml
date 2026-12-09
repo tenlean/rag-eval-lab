@@ -1,0 +1,8 @@
+# rag.toml with answers written by Claude instead of the local model. Needs
+# ANTHROPIC_API_KEY. The judge stays the one in rag.toml, so both sides of
+#   rag eval --compare rag.toml configs/claude.toml
+# are scored by the same judge.
+extends = "../rag.toml"
+
+[generation]
+provider = "anthropic"

@@ -4,7 +4,8 @@ from datetime import UTC, datetime
 
 from test_evaluation import DATASET, STAGE, FakeSearcher, ticking_clock
 
-from rag_eval_lab.evaluation import DatasetInfo, RunInfo, RunResult, evaluate_retrieval
+from rag_eval_lab.evaluation import evaluate_retrieval
+from rag_eval_lab.runs import DatasetInfo, RunInfo, RunResult
 from rag_eval_lab.summary import format_run
 
 

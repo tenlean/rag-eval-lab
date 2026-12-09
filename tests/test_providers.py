@@ -1,4 +1,4 @@
-"""Tests for choosing a provider (R11.1, R11.2, R11.5)."""
+"""Tests for choosing a provider (R11.1, R11.2, R11.4, R11.5)."""
 
 import ast
 from pathlib import Path
@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from rag_eval_lab.config import Settings
-from rag_eval_lab.providers import create_chat_model
+from rag_eval_lab.providers import create_chat_model, create_judge_model
 from rag_eval_lab.providers.anthropic_provider import AnthropicChatModel
 from rag_eval_lab.providers.base import ProviderUnavailableError
 from rag_eval_lab.providers.ollama_provider import OllamaChatModel
@@ -44,6 +44,53 @@ def test_selected_provider_needs_its_section(provider: str) -> None:
     """R11.5: a provider with no model configured is a clear error."""
     with pytest.raises(ProviderUnavailableError, match=rf"no \[{provider}\] section"):
         create_chat_model(settings(provider))
+
+
+def test_judge_model_is_chosen_apart_from_the_answer_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R11.4: Claude can answer while a local model judges, or the other way round,
+    and the judge keeps its provider's other settings."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    config = settings(
+        "anthropic",
+        ollama={"model": "local", "context_tokens": 4096},
+        anthropic={"model": "claude"},
+        judge={"provider": "ollama", "model": "local-judge"},
+    )
+
+    answerer = create_chat_model(config)
+    judge = create_judge_model(config)
+
+    assert (answerer.provider, answerer.model) == ("anthropic", "claude")
+    assert isinstance(judge, OllamaChatModel)
+    assert (judge.provider, judge.model) == ("ollama", "local-judge")
+    assert judge._settings.context_tokens == 4096
+
+
+def test_judge_provider_does_not_need_its_own_section(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    config = settings(
+        "ollama", ollama={"model": "local"}, judge={"provider": "anthropic", "model": "claude"}
+    )
+
+    judge = create_judge_model(config)
+
+    assert (judge.provider, judge.model) == ("anthropic", "claude")
+
+
+def test_missing_judge_section_is_a_clear_error() -> None:
+    with pytest.raises(ProviderUnavailableError, match=r"no \[judge\] section"):
+        create_judge_model(settings("ollama", ollama={"model": "local"}))
+
+
+def test_judge_without_an_api_key_explains_what_to_do(monkeypatch: pytest.MonkeyPatch) -> None:
+    """R11.5: a Claude judge needs a key just like a Claude answer model."""
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    config = settings("ollama", judge={"provider": "anthropic", "model": "claude"})
+
+    with pytest.raises(ProviderUnavailableError, match="ANTHROPIC_API_KEY isn't set"):
+        create_judge_model(config)
 
 
 def test_only_provider_modules_import_a_provider_sdk() -> None:

@@ -1,0 +1,6 @@
+# rag.toml with reranking switched off, for measuring what reranking adds:
+#   rag eval --compare rag.toml configs/no-rerank.toml
+extends = "../rag.toml"
+
+[rerank]
+enabled = false

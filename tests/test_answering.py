@@ -179,3 +179,12 @@ def test_build_user_message_strips_surrounding_whitespace() -> None:
     message = build_user_message("q?", [make_hit(1, "a.md#0", "\n  text  \n")])
 
     assert message == '<chunk id="a.md#0" heading="">\ntext\n</chunk>\n\nQuestion: q?'
+
+
+def test_reply_with_a_broken_unicode_escape_still_gives_an_encodable_answer() -> None:
+    text = '{"status": "answered", "answer": "Use \\udcac uv [c:guides/install.md#3]."}'
+
+    answer = answer_question("q", RETRIEVAL, FakeChatModel(text))
+
+    assert answer.text == "Use � uv [c:guides/install.md#3]."
+    answer.model_dump_json().encode("utf-8")

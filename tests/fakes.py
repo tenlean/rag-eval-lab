@@ -105,3 +105,45 @@ class FakeChatModel:
                 cost_usd=0.0,
             ),
         )
+
+
+class ScriptedChatModel:
+    """Replies according to which question the request is about: the reply for the
+    first key found in the user message. An exception as a reply is raised."""
+
+    def __init__(
+        self,
+        replies: dict[str, str | Exception],
+        model: str = "scripted-model",
+        cost_usd: float | None = 0.0,
+    ) -> None:
+        self.replies = replies
+        self._model = model
+        self.cost_usd = cost_usd
+        self.requests: list[str] = []
+
+    @property
+    def provider(self) -> ProviderName:
+        return "ollama"
+
+    @property
+    def model(self) -> str:
+        return self._model
+
+    def complete(self, system: str, user: str, schema: JsonSchema) -> ChatResponse:
+        self.requests.append(user)
+        reply = next(reply for key, reply in self.replies.items() if key in user)
+        if isinstance(reply, Exception):
+            raise reply
+        return ChatResponse(
+            text=reply,
+            call=ModelCall(
+                provider=self.provider,
+                model=self.model,
+                served_by=self.model,
+                input_tokens=100,
+                output_tokens=10,
+                latency_ms=5.0,
+                cost_usd=self.cost_usd,
+            ),
+        )

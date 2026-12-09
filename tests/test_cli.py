@@ -1,15 +1,15 @@
-"""Tests for the command-line interface (R4.4, R7.4, R10, N5)."""
+"""Tests for the command-line interface (R4.4, R7.4, R8, R9.1, R10, N5)."""
 
 import json
 from pathlib import Path
 
 import pytest
-from fakes import FakeChatModel, FakeEmbedder, FakeReranker
+from fakes import FakeChatModel, FakeEmbedder, FakeReranker, ScriptedChatModel
 from typer.testing import CliRunner, Result
 
 from rag_eval_lab import __version__, cli, loading
 from rag_eval_lab.cli import app
-from rag_eval_lab.config import ChunkingSettings, Settings
+from rag_eval_lab.config import ChunkingSettings, Settings, load_settings
 from rag_eval_lab.dataset import (
     DatasetMeta,
     EvalQuestion,
@@ -21,6 +21,7 @@ from rag_eval_lab.dataset import (
 from rag_eval_lab.ingest import CHUNKS_FILENAME, load_chunks
 
 runner = CliRunner()
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 @pytest.fixture(autouse=True)
@@ -279,6 +280,11 @@ def test_review_refuses_labels_made_with_other_chunk_settings(ingested: Path) ->
 
 
 def run_eval(config_path: Path, *args: str) -> Result:
+    """`eval` on the fixture dataset, measuring retrieval only (no model is called)."""
+    return eval_with_answers(config_path, "--retrieval-only", *args)
+
+
+def eval_with_answers(config_path: Path, *args: str) -> Result:
     dataset = write_fixture_dataset(config_path)
     return runner.invoke(
         app, ["eval", "--config", str(config_path), "--dataset", str(dataset), *args]
@@ -329,7 +335,9 @@ def test_eval_refuses_stale_labels(ingested: Path) -> None:
     """R7.5: labels made with other chunk settings are refused, not silently scored."""
     dataset = write_fixture_dataset(ingested, chunk_size=500)
 
-    result = runner.invoke(app, ["eval", "--config", str(ingested), "--dataset", str(dataset)])
+    result = runner.invoke(
+        app, ["eval", "--config", str(ingested), "--dataset", str(dataset), "--retrieval-only"]
+    )
 
     assert result.exit_code == 1
     assert "labelled with chunk settings" in result.stderr
@@ -591,3 +599,254 @@ def test_ask_retrieve_only_calls_no_model(ingested: Path) -> None:
 
     assert result.exit_code == 0, result.output
     assert "Top 2 of k=2 chunks" in result.stdout
+
+
+# --- Evaluating answers (R8.2, R8.3, R9.1, R10, R11.4) -------------------------
+
+JUDGE_SECTION = '[judge]\nprovider = "ollama"\nmodel = "judge-model"\n'
+
+
+@pytest.fixture
+def evaluating(answering: Path) -> Path:
+    """The answering config, with a judge configured."""
+    answering.write_text(answering.read_text() + JUDGE_SECTION, encoding="utf-8")
+    return answering
+
+
+def fake_eval_models(
+    monkeypatch: pytest.MonkeyPatch, answer_reply: str, judge_model: str | None = None
+) -> list[Settings]:
+    """Fake the answer model and the judge (named `judge_model`, or as configured).
+    Returns the settings each answer model was made with."""
+    created = fake_model(monkeypatch, answer_reply)
+    verdict = json.dumps({"claims": [{"claim": "c", "reason": "r", "supported": True}]})
+
+    def create_judge(settings: Settings) -> ScriptedChatModel:
+        assert settings.judge is not None
+        return ScriptedChatModel({"Question:": verdict}, model=judge_model or settings.judge.model)
+
+    monkeypatch.setattr(cli, "create_judge_model", create_judge)
+    return created
+
+
+def test_eval_answers_judges_and_classifies_every_question(
+    evaluating: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M6 (R8.2, R9.1, R11.4): `eval` reports answer metrics, failures by type and the
+    judge, and saves every answer with its judgement and failure type."""
+    chunk_id = first_chunk_id(evaluating)
+    fake_eval_models(
+        monkeypatch, json.dumps({"status": "answered", "answer": f"Widgets [c:{chunk_id}]."})
+    )
+
+    result = eval_with_answers(evaluating)
+
+    assert result.exit_code == 0, result.output
+    out = result.stdout
+    assert (
+        "Answers from fake-chat-model via ollama (vector, k=5, not reranked), 1 questions:" in out
+    )
+    assert "Faithfulness judged by judge-model via ollama." in out
+    assert "citation validity     1.000" in out
+    assert "faithfulness          1.000" in out
+    assert "abstention precision    n/a" in out
+    assert "Failures: 0 of 1 questions (1 passed):" in out
+    for failure in ("retrieval_miss", "ranking_miss", "unsupported_claim"):
+        assert any(line.startswith(f"{failure} ") for line in out.splitlines())
+    assert "Cost: $0.0000" in out
+    assert "[1/1] q1 passed" in result.stderr
+    [run_file] = (evaluating.parent / "runs").glob("*.json")
+    saved = json.loads(run_file.read_text())
+    assert saved["answers"]["judge"] == {"provider": "ollama", "model": "judge-model"}
+    question = saved["answers"]["questions"][0]
+    assert question["classification"]["failure"] is None
+    assert question["judgement"]["faithfulness"] == 1.0
+
+
+def test_eval_names_the_failure_type_of_each_failed_question(
+    evaluating: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R9.1: an answerable question the model gave up on, with the answer in front of it."""
+    fake_eval_models(monkeypatch, json.dumps({"status": "not_found", "answer": "Not covered."}))
+
+    result = eval_with_answers(evaluating)
+
+    assert result.exit_code == 0, result.output
+    assert "Failures: 1 of 1 questions (0 passed):" in result.stdout
+    assert any(
+        line.split()[:3] == ["false_abstain", "1", "q1"] for line in result.stdout.splitlines()
+    )
+    assert "[1/1] q1 false_abstain" in result.stderr
+
+
+def test_eval_warns_when_the_judge_also_wrote_the_answers(
+    evaluating: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R11.4: a judge grading its own answers is called out."""
+    fake_eval_models(
+        monkeypatch,
+        json.dumps({"status": "not_found", "answer": "-"}),
+        judge_model="fake-chat-model",
+    )
+
+    result = eval_with_answers(evaluating)
+
+    assert "It also wrote the answers, so it may judge them too kindly." in result.stdout
+
+
+def test_eval_provider_and_model_flags_override_the_answer_model(
+    evaluating: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R10: `eval` accepts --provider and --model like `ask`."""
+    created = fake_eval_models(monkeypatch, json.dumps({"status": "not_found", "answer": "-"}))
+
+    eval_with_answers(evaluating, "--model", "local-other")
+    eval_with_answers(evaluating, "--provider", "anthropic")
+
+    assert [(s.generation.provider, model_of(s)) for s in created] == [
+        ("ollama", "local-other"),
+        ("anthropic", "claude-model"),
+    ]
+
+
+def test_eval_without_a_judge_is_a_clear_error(answering: Path) -> None:
+    result = eval_with_answers(answering)
+
+    assert result.exit_code == 1
+    assert "no [judge] section" in result.stderr
+
+
+def test_eval_without_an_api_key_explains_what_to_do(
+    evaluating: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R11.5: reported before any retrieval work starts."""
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+
+    result = eval_with_answers(evaluating, "--provider", "anthropic")
+
+    assert result.exit_code == 1
+    assert "Error: ANTHROPIC_API_KEY isn't set." in result.stderr
+
+
+def test_eval_retrieval_only_needs_no_model(ingested: Path) -> None:
+    result = run_eval(ingested)
+
+    assert result.exit_code == 0, result.output
+    assert "Answers from" not in result.stdout
+    [run_file] = (ingested.parent / "runs").glob("*.json")
+    assert json.loads(run_file.read_text())["answers"] is None
+
+
+# --- Comparing two configurations (R8.5) ----------------------------------------
+
+
+def write_variant(base: Path, name: str, text: str) -> Path:
+    """A config file that extends `base` and changes a few settings."""
+    path = base.parent / name
+    path.write_text(f'extends = "{base.name}"\n{text}', encoding="utf-8")
+    return path
+
+
+def compare(config_a: Path, config_b: Path, *args: str) -> Result:
+    dataset = write_fixture_dataset(config_a)
+    return runner.invoke(
+        app,
+        ["eval", "--compare", str(config_a), str(config_b), "--dataset", str(dataset), *args],
+    )
+
+
+def comparison_row(output: str, metric: str) -> list[str]:
+    """The A, B and B-A cells of a metric's row in the comparison table."""
+    line = next(line for line in output.splitlines() if line.strip().startswith(f"{metric} "))
+    return line.split()[-3:]
+
+
+def test_compare_reports_two_configurations_side_by_side(
+    evaluating: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M6 acceptance check (R8.5): the same questions under two configurations, with
+    every metric and failure count side by side, saved as one results file."""
+    created = fake_eval_models(
+        monkeypatch, json.dumps({"status": "not_found", "answer": "Not covered."})
+    )
+    variant = write_variant(evaluating, "k2.toml", "[retrieval]\nk = 2\n")
+
+    result = compare(evaluating, variant)
+
+    assert result.exit_code == 0, result.output
+    out = result.stdout
+    assert "the same 1 questions for both:" in out
+    assert f"  A  {evaluating}: fake-chat-model via ollama (vector, k=5, not reranked)" in out
+    assert f"  B  {variant}: fake-chat-model via ollama (vector, k=2, not reranked)" in out
+    assert "Faithfulness judged by judge-model via ollama for both." in out
+    assert comparison_row(out, "metric") == ["A", "B", "B-A"]
+    assert comparison_row(out, "said not found") == ["1", "1", "+0"]
+    assert comparison_row(out, "false_abstain") == ["1", "1", "+0"]
+    for metric in ("recall@1", "MRR", "nDCG@10", "faithfulness", "cost (USD)"):
+        assert len(comparison_row(out, metric)) == 3
+    assert [s.retrieval.k for s in created] == [5, 2]
+    [saved_file] = (evaluating.parent / "runs").glob("*_compare.json")
+    saved = json.loads(saved_file.read_text())
+    assert saved["configs"] == [str(evaluating), str(variant)]
+    assert [run["answers"]["k"] for run in saved["runs"]] == [5, 2]
+    assert f"Saved {saved_file}" in out
+
+
+def test_compare_runs_both_on_the_same_questions(
+    evaluating: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R8.5: B's own eval.dataset is ignored, so both sides answer the same questions."""
+    fake_eval_models(monkeypatch, json.dumps({"status": "not_found", "answer": "-"}))
+    variant = write_variant(evaluating, "other.toml", '[eval]\ndataset = "elsewhere.jsonl"\n')
+
+    result = compare(evaluating, variant)
+
+    assert result.exit_code == 0, result.output
+    [saved_file] = (evaluating.parent / "runs").glob("*_compare.json")
+    datasets = [run["run"]["dataset"] for run in json.loads(saved_file.read_text())["runs"]]
+    assert datasets[0] == datasets[1]
+
+
+def test_compare_warns_when_the_judges_differ(
+    evaluating: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R11.4: scores from two different judges aren't directly comparable."""
+    fake_eval_models(monkeypatch, json.dumps({"status": "not_found", "answer": "-"}))
+    variant = write_variant(evaluating, "judge.toml", '[judge]\nmodel = "other-judge"\n')
+
+    result = compare(evaluating, variant)
+
+    assert "judge-model via ollama for A and other-judge via ollama for B" in result.stdout
+    assert "aren't directly comparable" in result.stdout
+
+
+def test_compare_checks_both_configurations_before_running_either(
+    evaluating: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R11.5: a missing key for B stops the command before A's slow run, not after it."""
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    variant = write_variant(evaluating, "claude.toml", '[generation]\nprovider = "anthropic"\n')
+
+    result = compare(evaluating, variant)
+
+    assert result.exit_code == 1
+    assert "ANTHROPIC_API_KEY isn't set" in result.stderr
+    assert "Answering" not in result.stderr
+
+
+def test_compare_refuses_flags_that_would_change_one_configuration(evaluating: Path) -> None:
+    result = compare(evaluating, evaluating, "--model", "x", "--no-rerank")
+
+    assert result.exit_code == 1
+    assert "can't be combined with --rerank/--no-rerank, --model" in result.stderr
+
+
+def test_repository_claude_variant_switches_only_the_answer_provider() -> None:
+    """configs/claude.toml answers with Claude and keeps rag.toml's judge, so a
+    comparison with rag.toml is scored by the same judge."""
+    base = load_settings(REPO_ROOT / "rag.toml")
+    claude = load_settings(REPO_ROOT / "configs" / "claude.toml")
+
+    assert claude.generation.provider == "anthropic"
+    assert claude.judge == base.judge
+    assert claude.model_dump(exclude={"generation"}) == base.model_dump(exclude={"generation"})

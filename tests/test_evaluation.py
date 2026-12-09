@@ -19,17 +19,10 @@ from rag_eval_lab.dataset import (
     QuestionType,
     save_questions,
 )
-from rag_eval_lab.evaluation import (
-    ModeResult,
-    RerankStage,
-    RunResult,
-    describe_run,
-    evaluate_retrieval,
-    git_state,
-    save_run,
-)
+from rag_eval_lab.evaluation import ModeResult, RerankStage, evaluate_retrieval
 from rag_eval_lab.models import Chunk
 from rag_eval_lab.retrieval import Hit, RetrievalResult
+from rag_eval_lab.runs import RunResult, describe_run, git_state, save_run
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 META = DatasetMeta(

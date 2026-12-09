@@ -17,6 +17,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from rag_eval_lab import model_json
 from rag_eval_lab.config import RetrievalMode
 from rag_eval_lab.indexing import HEADING_SEPARATOR
 from rag_eval_lab.providers.base import ChatModel, JsonSchema, ModelCall
@@ -176,7 +177,7 @@ def extract_citations(text: str) -> list[str]:
 
 def _parse_reply(text: str) -> _ModelReply:
     try:
-        return _ModelReply.model_validate(json.loads(text))
+        return _ModelReply.model_validate(model_json.loads(text))
     except (json.JSONDecodeError, ValidationError) as error:
         excerpt = text if len(text) <= 300 else text[:300] + "..."
         raise AnswerError(f"The model's reply wasn't the expected JSON: {excerpt!r}") from error

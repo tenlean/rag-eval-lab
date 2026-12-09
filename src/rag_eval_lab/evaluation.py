@@ -1,4 +1,4 @@
-"""Evaluate retrieval over the labelled question set (R8.1, R8.3, R8.4).
+"""Evaluate retrieval over the labelled question set (R8.1, R8.3).
 
 For each retrieval mode, every question is searched once to the depth of the
 largest k (at least 10, for nDCG@10), or to the reranker's N candidates if
@@ -11,25 +11,17 @@ With a reranker, each mode is reported twice from the *same* candidate list:
 the first-stage top 10, and the reranked top 10. So the only difference
 between the two is the reranking step (R5.2, R8.1).
 
-A run is saved as one JSON file holding everything needed to compare runs
-later: the full settings, the git commit, a timestamp, which dataset was used,
-and every question's retrieved chunks.
+Runs are saved by `rag_eval_lab.runs`.
 """
 
-import hashlib
-import subprocess
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
-from pathlib import Path
-from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
-from rag_eval_lab.config import IndexingSettings, RetrievalMode, Settings, SingleRetrievalMode
+from rag_eval_lab.config import IndexingSettings, RetrievalMode, SingleRetrievalMode
 from rag_eval_lab.dataset import EvalDataset, EvalQuestion, QuestionType
-from rag_eval_lab.files import write_atomically
 from rag_eval_lab.metrics import (
     NDCG_K,
     first_relevant_rank,
@@ -105,41 +97,6 @@ class ModeResult(BaseModel):
     def label(self) -> str:
         """e.g. "hybrid" or "hybrid+rerank"."""
         return self.mode if self.reranker is None else f"{self.mode}+rerank"
-
-
-class DatasetInfo(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    path: str
-    name: str
-    version: int
-    sha256: str
-    """Hash of the questions file, so a run can be tied to the exact labels used."""
-    questions: int
-    checked: int
-
-
-class RunInfo(BaseModel):
-    """What a run was made with (R8.4)."""
-
-    model_config = ConfigDict(frozen=True)
-
-    timestamp: datetime
-    git_commit: str | None
-    git_dirty: bool | None
-    """True if there were uncommitted changes, so the commit alone doesn't describe the code."""
-    dataset: DatasetInfo
-    devices: dict[str, str] = {}
-    """Where each neural model ran, e.g. {"embedding": "cuda (NVIDIA GeForce RTX 2070 SUPER)"}.
-    Latency depends on it; models that weren't needed aren't listed."""
-    settings: dict[str, Any]
-
-
-class RunResult(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    run: RunInfo
-    modes: list[ModeResult]
 
 
 @dataclass(frozen=True)
@@ -282,56 +239,3 @@ def _summarize(questions: list[QuestionResult], ks: list[int]) -> MetricSummary:
         mrr=mean([q.reciprocal_rank or 0.0 for q in questions]),
         ndcg_at_10=mean([q.ndcg_at_10 or 0.0 for q in questions]),
     )
-
-
-def describe_run(
-    settings: Settings,
-    dataset: EvalDataset,
-    questions_path: Path,
-    timestamp: datetime,
-    devices: dict[str, str] | None = None,
-) -> RunInfo:
-    commit, dirty = git_state(Path.cwd())
-    return RunInfo(
-        timestamp=timestamp,
-        git_commit=commit,
-        git_dirty=dirty,
-        dataset=DatasetInfo(
-            path=questions_path.as_posix(),
-            name=dataset.meta.name,
-            version=dataset.meta.version,
-            sha256=hashlib.sha256(questions_path.read_bytes()).hexdigest(),
-            questions=len(dataset.questions),
-            checked=dataset.checked_count,
-        ),
-        devices=devices or {},
-        settings=settings.model_dump(mode="json"),
-    )
-
-
-def git_state(directory: Path) -> tuple[str | None, bool | None]:
-    """The current commit and whether there are uncommitted changes, or (None, None)
-    outside a git repository."""
-    try:
-        commit = _git(directory, "rev-parse", "HEAD")
-        status = _git(directory, "status", "--porcelain")
-    except (OSError, subprocess.CalledProcessError):
-        return None, None
-    return commit, bool(status)
-
-
-def _git(directory: Path, *args: str) -> str:
-    completed = subprocess.run(
-        ["git", *args], cwd=directory, capture_output=True, text=True, check=True
-    )
-    return completed.stdout.strip()
-
-
-def save_run(result: RunResult, runs_dir: Path) -> Path:
-    """Write `<UTC timestamp>_<short commit>.json` into `runs_dir`."""
-    runs_dir.mkdir(parents=True, exist_ok=True)
-    stamp = result.run.timestamp.strftime("%Y%m%dT%H%M%SZ")
-    commit = (result.run.git_commit or "nogit")[:7]
-    path = runs_dir / f"{stamp}_{commit}.json"
-    write_atomically(path, result.model_dump_json(indent=2) + "\n")
-    return path
