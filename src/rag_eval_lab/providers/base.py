@@ -10,7 +10,7 @@ from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict
 
-from rag_eval_lab.config import ProviderName, TokenPrices
+from rag_eval_lab.config import ProviderName, Sampling, TokenPrices
 
 JsonSchema = dict[str, Any]
 
@@ -64,6 +64,11 @@ class ChatModel(Protocol):
 
     @property
     def model(self) -> str: ...
+
+    @property
+    def sampling(self) -> Sampling:
+        """The temperature and seed the model actually uses; None where it keeps its default."""
+        ...
 
     def complete(self, system: str, user: str, schema: JsonSchema) -> ChatResponse:
         """Raises ProviderError (or a subclass) if the call fails."""

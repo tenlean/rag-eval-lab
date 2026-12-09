@@ -6,7 +6,7 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from rag_eval_lab.config import ProviderName
+from rag_eval_lab.config import ProviderName, Sampling
 from rag_eval_lab.embedding import Vector, Vectors
 from rag_eval_lab.providers.base import ChatResponse, JsonSchema, ModelCall
 
@@ -91,6 +91,10 @@ class FakeChatModel:
     def model(self) -> str:
         return "fake-chat-model"
 
+    @property
+    def sampling(self) -> Sampling:
+        return Sampling()
+
     def complete(self, system: str, user: str, schema: JsonSchema) -> ChatResponse:
         self.requests.append((system, user, schema))
         return ChatResponse(
@@ -116,10 +120,12 @@ class ScriptedChatModel:
         replies: dict[str, str | Exception],
         model: str = "scripted-model",
         cost_usd: float | None = 0.0,
+        sampling: Sampling | None = None,
     ) -> None:
         self.replies = replies
         self._model = model
         self.cost_usd = cost_usd
+        self._sampling = sampling or Sampling()
         self.requests: list[str] = []
 
     @property
@@ -129,6 +135,10 @@ class ScriptedChatModel:
     @property
     def model(self) -> str:
         return self._model
+
+    @property
+    def sampling(self) -> Sampling:
+        return self._sampling
 
     def complete(self, system: str, user: str, schema: JsonSchema) -> ChatResponse:
         self.requests.append(user)

@@ -2,17 +2,19 @@
 
 Ollama runs models on this machine, so calls are free: the cost is recorded as
 zero (R11.3). The answer's JSON shape is enforced by passing the schema as
-Ollama's `format`, which constrains what the model can generate.
+Ollama's `format`, which constrains what the model can generate. A temperature
+and seed, when set, are passed as options, so `eval` can make replies repeatable.
 """
 
 import os
 import time
 from collections.abc import Callable
+from typing import Any
 
 import httpx
 import ollama
 
-from rag_eval_lab.config import GenerationSettings, OllamaSettings, ProviderName
+from rag_eval_lab.config import GenerationSettings, OllamaSettings, ProviderName, Sampling
 from rag_eval_lab.providers.base import (
     ChatResponse,
     JsonSchema,
@@ -29,11 +31,13 @@ class OllamaChatModel:
         self,
         settings: OllamaSettings,
         generation: GenerationSettings,
+        sampling: Sampling | None = None,
         client: ollama.Client | None = None,
         clock: Callable[[], float] = time.perf_counter,
     ) -> None:
         self._settings = settings
         self._generation = generation
+        self._sampling = sampling or Sampling()
         self._host = os.environ.get("OLLAMA_HOST") or DEFAULT_HOST
         self._client = client or ollama.Client(host=self._host, timeout=generation.timeout_seconds)
         self._clock = clock
@@ -46,6 +50,10 @@ class OllamaChatModel:
     def model(self) -> str:
         return self._settings.model
 
+    @property
+    def sampling(self) -> Sampling:
+        return self._sampling
+
     def complete(self, system: str, user: str, schema: JsonSchema) -> ChatResponse:
         start = self._clock()
         try:
@@ -57,10 +65,7 @@ class OllamaChatModel:
                 ],
                 format=schema,
                 think=self._settings.think,
-                options={
-                    "num_ctx": self._settings.context_tokens,
-                    "num_predict": self._generation.max_tokens,
-                },
+                options=self._options(),
             )
         except ConnectionError as error:
             raise ProviderUnavailableError(
@@ -98,3 +103,15 @@ class OllamaChatModel:
                 cost_usd=0.0,
             ),
         )
+
+    def _options(self) -> dict[str, Any]:
+        """Context size and output limit, plus the temperature and seed when they're set."""
+        options: dict[str, Any] = {
+            "num_ctx": self._settings.context_tokens,
+            "num_predict": self._generation.max_tokens,
+        }
+        if self._sampling.temperature is not None:
+            options["temperature"] = self._sampling.temperature
+        if self._sampling.seed is not None:
+            options["seed"] = self._sampling.seed
+        return options

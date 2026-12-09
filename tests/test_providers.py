@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from rag_eval_lab.config import Settings
+from rag_eval_lab.config import Sampling, Settings
 from rag_eval_lab.providers import create_chat_model, create_judge_model
 from rag_eval_lab.providers.anthropic_provider import AnthropicChatModel
 from rag_eval_lab.providers.base import ProviderUnavailableError
@@ -77,6 +77,20 @@ def test_judge_provider_does_not_need_its_own_section(monkeypatch: pytest.Monkey
     judge = create_judge_model(config)
 
     assert (judge.provider, judge.model) == ("anthropic", "claude")
+
+
+def test_sampling_reaches_local_models_but_not_claude(monkeypatch: pytest.MonkeyPatch) -> None:
+    """R8.4: eval's temperature and seed reach both local models; Claude models accept
+    neither, so a Claude model reports its default sampling instead of pretending."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    fixed = Sampling(temperature=0.0, seed=42)
+    local = settings("ollama", ollama={"model": "local"}, judge={"model": "local"})
+    claude = settings("anthropic", anthropic={"model": "claude"}, judge={"model": "local"})
+
+    assert create_chat_model(local, fixed).sampling == fixed
+    assert create_judge_model(local, fixed).sampling == fixed
+    assert create_chat_model(local).sampling == Sampling()
+    assert create_chat_model(claude, fixed).sampling == Sampling()
 
 
 def test_missing_judge_section_is_a_clear_error() -> None:

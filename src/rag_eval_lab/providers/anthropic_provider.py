@@ -6,6 +6,9 @@ safety classifiers decline is retried server-side on a model Anthropic picks;
 the record then names the model that actually answered. The cost is the token
 counts times the prices in rag.toml (R11.3), summed per model when a fallback
 ran.
+
+Current Claude models reject a temperature and have no seed, so this provider
+never sends them and reports the model's default sampling.
 """
 
 import os
@@ -20,7 +23,7 @@ from anthropic.types.beta import (
     BetaUsage,
 )
 
-from rag_eval_lab.config import AnthropicSettings, GenerationSettings, ProviderName
+from rag_eval_lab.config import AnthropicSettings, GenerationSettings, ProviderName, Sampling
 from rag_eval_lab.providers.base import (
     ChatResponse,
     JsonSchema,
@@ -58,6 +61,10 @@ class AnthropicChatModel:
     @property
     def model(self) -> str:
         return self._settings.model
+
+    @property
+    def sampling(self) -> Sampling:
+        return Sampling()
 
     def complete(self, system: str, user: str, schema: JsonSchema) -> ChatResponse:
         fallbacks = self._settings.fallbacks
