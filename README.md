@@ -84,7 +84,7 @@ The evaluation set is 60 questions about the [uv documentation](data/README.md):
 
 ```bash
 uv run rag ingest data/corpus/uv-docs   # index the corpus (803 chunks)
-uv run rag eval                         # retrieval and answer metrics (about 10 minutes)
+uv run rag eval                         # retrieval and answer metrics (about 12 minutes)
 uv run rag eval --retrieval-only        # retrieval metrics only, in seconds
 uv run rag review                       # check labels by hand, one question at a time
 ```
@@ -135,6 +135,60 @@ Four cross-encoders, each reranking the top 30 hybrid candidates on the GPU:
 - **`mxbai-rerank-xsmall` is a close alternative** with the best nDCG@10.
 
 All four fit easily in 8 GB, so the choice is about speed, not memory. MiniLM stays the default.
+
+### Answers
+
+`eval` also answers every question the way `ask` would, then measures the answers:
+
+- **Citation validity:** the share of citations that point at a chunk the model was actually given.
+- **Faithfulness:** a judge model splits each answer into claims and checks each one against the chunks the answer cites. The score is the share of claims supported, averaged over answers. The judge prompt is [`prompts/judge.md`](src/rag_eval_lab/prompts/judge.md).
+- **Abstention precision and recall**, over the 11 unanswerable questions:
+  - precision: when it says "not found", is it right?
+  - recall: does it catch every unanswerable question?
+- **Latency, tokens and cost**, per question and in total.
+
+The judge is set in `[judge]` in `rag.toml`, apart from the answer model, and every report names it. When the judge also wrote the answers, the report warns that it may grade them too kindly.
+
+Every failed question gets exactly **one failure type**: the earliest stage of the pipeline that went wrong. Every other problem found is still recorded.
+
+| Type | Meaning |
+| :- | :- |
+| `retrieval_miss` | No labelled chunk among the top 30 candidates |
+| `ranking_miss` | A labelled chunk was a candidate, but not in the top k given to the model |
+| `false_abstain` | The model had a labelled chunk but said "not found" |
+| `false_answer` | The question is unanswerable, but the model answered |
+| `invalid_citation` | The answer cites a chunk it was never given |
+| `unsupported_claim` | The judge found a claim the cited chunks don't support |
+
+**Comparing configurations.** `eval --compare` runs the same questions under two config files and prints every metric and failure count side by side. A config file can extend another (`extends = "../rag.toml"`) and change only what differs. For example, [`configs/no-rerank.toml`](configs/no-rerank.toml) is three lines:
+
+```bash
+uv run rag eval --compare rag.toml configs/no-rerank.toml   # about 20 minutes
+```
+
+Reranking on (A) vs off (B), both answered and judged by `qwen3:8b` on the RTX 2070 SUPER, 60 questions:
+
+| | A: hybrid + rerank | B: hybrid |
+| :- | -: | -: |
+| recall@5 / MRR | 0.879 / 0.932 | 0.850 / 0.839 |
+| answered / said not found | 45 / 15 | 46 / 14 |
+| citation validity | 1.000 | 0.982 |
+| faithfulness | 0.913 | 0.913 |
+| abstention precision / recall | 0.733 / 1.000 | 0.786 / 1.000 |
+| passed | 48 | 50 |
+| `retrieval_miss` | 1 | 1 |
+| `ranking_miss` | 1 | 3 |
+| `false_abstain` | 3 | 0 |
+| `invalid_citation` | 0 | 1 |
+| `unsupported_claim` | 7 | 5 |
+| seconds per question | 8.4 | 8.3 |
+
+What the comparison shows:
+
+- **Every unanswerable question was caught** in both configurations (abstention recall 1.000), with no `false_answer`.
+- **Reranking fixes ranking misses (3 → 1), but A has 3 `false_abstain`s where B has none.** In all three, the model had a labelled chunk and still said "not found". In one of them (q046) the reply was actually a partial answer labelled `not_found`.
+- **Some of these differences are noise.** A second run of A gave identical retrieval and the same answered/not-found decision on every question, including the same 3 false abstains. But 30 of the 60 answers were worded differently, and the judge's verdicts moved: `unsupported_claim` went from 7 to 2 and faithfulness from 0.913 to 0.959.
+- **Reading it:** `qwen3:8b` samples at temperature 0.6, both as the answer model and as the judge. So differences in `unsupported_claim` and faithfulness of this size aren't meaningful yet.
 
 ## Development
 
