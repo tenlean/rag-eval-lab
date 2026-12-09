@@ -109,3 +109,24 @@ def save_run(result: RunResult, runs_dir: Path) -> Path:
     path = runs_dir / f"{stamp}_{commit}.json"
     write_atomically(path, result.model_dump_json(indent=2) + "\n")
     return path
+
+
+class Comparison(BaseModel):
+    """Two runs of the same question set under two configurations (R8.5)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    configs: list[str]
+    """The two config files, in the order given."""
+    runs: list[RunResult]
+    """One run per config, in the same order."""
+
+
+def save_comparison(comparison: Comparison, runs_dir: Path) -> Path:
+    """Write `<UTC timestamp>_<short commit>_compare.json` into `runs_dir`."""
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    first = comparison.runs[0].run
+    stamp = first.timestamp.strftime("%Y%m%dT%H%M%SZ")
+    path = runs_dir / f"{stamp}_{(first.git_commit or 'nogit')[:7]}_compare.json"
+    write_atomically(path, comparison.model_dump_json(indent=2) + "\n")
+    return path

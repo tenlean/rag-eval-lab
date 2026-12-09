@@ -9,7 +9,7 @@ from typer.testing import CliRunner, Result
 
 from rag_eval_lab import __version__, cli, loading
 from rag_eval_lab.cli import app
-from rag_eval_lab.config import ChunkingSettings, Settings
+from rag_eval_lab.config import ChunkingSettings, Settings, load_settings
 from rag_eval_lab.dataset import (
     DatasetMeta,
     EvalQuestion,
@@ -21,6 +21,7 @@ from rag_eval_lab.dataset import (
 from rag_eval_lab.ingest import CHUNKS_FILENAME, load_chunks
 
 runner = CliRunner()
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 @pytest.fixture(autouse=True)
@@ -613,16 +614,18 @@ def evaluating(answering: Path) -> Path:
 
 
 def fake_eval_models(
-    monkeypatch: pytest.MonkeyPatch, answer_reply: str, judge_model: str = "judge-model"
+    monkeypatch: pytest.MonkeyPatch, answer_reply: str, judge_model: str | None = None
 ) -> list[Settings]:
-    """Fake the answer model and the judge; returns the settings the answer model was made with."""
+    """Fake the answer model and the judge (named `judge_model`, or as configured).
+    Returns the settings each answer model was made with."""
     created = fake_model(monkeypatch, answer_reply)
     verdict = json.dumps({"claims": [{"claim": "c", "reason": "r", "supported": True}]})
-    monkeypatch.setattr(
-        cli,
-        "create_judge_model",
-        lambda settings: ScriptedChatModel({"Question:": verdict}, model=judge_model),
-    )
+
+    def create_judge(settings: Settings) -> ScriptedChatModel:
+        assert settings.judge is not None
+        return ScriptedChatModel({"Question:": verdict}, model=judge_model or settings.judge.model)
+
+    monkeypatch.setattr(cli, "create_judge_model", create_judge)
     return created
 
 
@@ -732,3 +735,118 @@ def test_eval_retrieval_only_needs_no_model(ingested: Path) -> None:
     assert "Answers from" not in result.stdout
     [run_file] = (ingested.parent / "runs").glob("*.json")
     assert json.loads(run_file.read_text())["answers"] is None
+
+
+# --- Comparing two configurations (R8.5) ----------------------------------------
+
+
+def write_variant(base: Path, name: str, text: str) -> Path:
+    """A config file that extends `base` and changes a few settings."""
+    path = base.parent / name
+    path.write_text(f'extends = "{base.name}"\n{text}', encoding="utf-8")
+    return path
+
+
+def compare(config_a: Path, config_b: Path, *args: str) -> Result:
+    dataset = write_fixture_dataset(config_a)
+    return runner.invoke(
+        app,
+        ["eval", "--compare", str(config_a), str(config_b), "--dataset", str(dataset), *args],
+    )
+
+
+def comparison_row(output: str, metric: str) -> list[str]:
+    """The A, B and B-A cells of a metric's row in the comparison table."""
+    line = next(line for line in output.splitlines() if line.strip().startswith(f"{metric} "))
+    return line.split()[-3:]
+
+
+def test_compare_reports_two_configurations_side_by_side(
+    evaluating: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M6 acceptance check (R8.5): the same questions under two configurations, with
+    every metric and failure count side by side, saved as one results file."""
+    created = fake_eval_models(
+        monkeypatch, json.dumps({"status": "not_found", "answer": "Not covered."})
+    )
+    variant = write_variant(evaluating, "k2.toml", "[retrieval]\nk = 2\n")
+
+    result = compare(evaluating, variant)
+
+    assert result.exit_code == 0, result.output
+    out = result.stdout
+    assert "the same 1 questions for both:" in out
+    assert f"  A  {evaluating}: fake-chat-model via ollama (vector, k=5, not reranked)" in out
+    assert f"  B  {variant}: fake-chat-model via ollama (vector, k=2, not reranked)" in out
+    assert "Faithfulness judged by judge-model via ollama for both." in out
+    assert comparison_row(out, "metric") == ["A", "B", "B-A"]
+    assert comparison_row(out, "said not found") == ["1", "1", "+0"]
+    assert comparison_row(out, "false_abstain") == ["1", "1", "+0"]
+    for metric in ("recall@1", "MRR", "nDCG@10", "faithfulness", "cost (USD)"):
+        assert len(comparison_row(out, metric)) == 3
+    assert [s.retrieval.k for s in created] == [5, 2]
+    [saved_file] = (evaluating.parent / "runs").glob("*_compare.json")
+    saved = json.loads(saved_file.read_text())
+    assert saved["configs"] == [str(evaluating), str(variant)]
+    assert [run["answers"]["k"] for run in saved["runs"]] == [5, 2]
+    assert f"Saved {saved_file}" in out
+
+
+def test_compare_runs_both_on_the_same_questions(
+    evaluating: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R8.5: B's own eval.dataset is ignored, so both sides answer the same questions."""
+    fake_eval_models(monkeypatch, json.dumps({"status": "not_found", "answer": "-"}))
+    variant = write_variant(evaluating, "other.toml", '[eval]\ndataset = "elsewhere.jsonl"\n')
+
+    result = compare(evaluating, variant)
+
+    assert result.exit_code == 0, result.output
+    [saved_file] = (evaluating.parent / "runs").glob("*_compare.json")
+    datasets = [run["run"]["dataset"] for run in json.loads(saved_file.read_text())["runs"]]
+    assert datasets[0] == datasets[1]
+
+
+def test_compare_warns_when_the_judges_differ(
+    evaluating: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R11.4: scores from two different judges aren't directly comparable."""
+    fake_eval_models(monkeypatch, json.dumps({"status": "not_found", "answer": "-"}))
+    variant = write_variant(evaluating, "judge.toml", '[judge]\nmodel = "other-judge"\n')
+
+    result = compare(evaluating, variant)
+
+    assert "judge-model via ollama for A and other-judge via ollama for B" in result.stdout
+    assert "aren't directly comparable" in result.stdout
+
+
+def test_compare_checks_both_configurations_before_running_either(
+    evaluating: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R11.5: a missing key for B stops the command before A's slow run, not after it."""
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    variant = write_variant(evaluating, "claude.toml", '[generation]\nprovider = "anthropic"\n')
+
+    result = compare(evaluating, variant)
+
+    assert result.exit_code == 1
+    assert "ANTHROPIC_API_KEY isn't set" in result.stderr
+    assert "Answering" not in result.stderr
+
+
+def test_compare_refuses_flags_that_would_change_one_configuration(evaluating: Path) -> None:
+    result = compare(evaluating, evaluating, "--model", "x", "--no-rerank")
+
+    assert result.exit_code == 1
+    assert "can't be combined with --rerank/--no-rerank, --model" in result.stderr
+
+
+def test_repository_claude_variant_switches_only_the_answer_provider() -> None:
+    """configs/claude.toml answers with Claude and keeps rag.toml's judge, so a
+    comparison with rag.toml is scored by the same judge."""
+    base = load_settings(REPO_ROOT / "rag.toml")
+    claude = load_settings(REPO_ROOT / "configs" / "claude.toml")
+
+    assert claude.generation.provider == "anthropic"
+    assert claude.judge == base.judge
+    assert claude.model_dump(exclude={"generation"}) == base.model_dump(exclude={"generation"})

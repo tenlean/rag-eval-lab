@@ -3,6 +3,7 @@
 import itertools
 import json
 from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
 
 import pytest
 from fakes import ScriptedChatModel
@@ -18,7 +19,8 @@ from rag_eval_lab.dataset import ChunkLabel, DatasetMeta, EvalDataset, EvalQuest
 from rag_eval_lab.models import Chunk
 from rag_eval_lab.providers.base import ModelRefusedError, ProviderUnavailableError
 from rag_eval_lab.retrieval import Hit, RetrievalResult
-from rag_eval_lab.summary import format_answers
+from rag_eval_lab.runs import Comparison, DatasetInfo, RunInfo, RunResult
+from rag_eval_lab.summary import format_answers, format_comparison
 
 META = DatasetMeta(
     name="test", version=1, corpus="test", corpus_dir="x", chunking=ChunkingSettings()
@@ -123,6 +125,13 @@ def ticking_clock() -> Callable[[], float]:
     return lambda: next(readings)
 
 
+RUN_INFO = RunInfo(
+    timestamp=datetime(2026, 12, 9, tzinfo=UTC),
+    git_commit=None,
+    git_dirty=None,
+    dataset=DatasetInfo(path="x.jsonl", name="test", version=1, sha256="-", questions=9, checked=9),
+    settings={},
+)
 PIPELINE = AnswerPipeline(mode="hybrid", k=2, candidates=4, indexing=IndexingSettings())
 
 
@@ -316,3 +325,27 @@ def test_summary_lists_failed_question_ids_by_type_and_unanswered_questions() ->
     assert "unsupported_claim   1  q7" in lines
     assert any(line.startswith("Not answered, q8: The model's reply wasn't") for line in lines)
     assert "Faithfulness judged by judge-model via ollama." in lines
+
+
+def test_comparison_shows_each_side_and_b_minus_a() -> None:
+    """R8.5: B answers q5 instead of wrongly abstaining, and every row shows the change.
+
+    answered 4 -> 5; false_abstain 1 -> 0; passed 2 -> 3;
+    faithfulness 0.875 -> (3.5 + 1) / 5 = 0.9; abstention precision 1/4 -> 1/3.
+    """
+    run_a = RunResult(run=RUN_INFO, modes=[], answers=evaluate())
+    judge_b = ScriptedChatModel({**VERDICTS, on("q5"): verdicts(True)}, model="judge-model")
+    answers_b = evaluate({**ANSWERS, on("q5"): answered("A [c:a].")}, judge=judge_b)
+    run_b = RunResult(run=RUN_INFO, modes=[], answers=answers_b)
+
+    lines = format_comparison(Comparison(configs=["a.toml", "b.toml"], runs=[run_a, run_b]))
+
+    assert "  A  a.toml: answer-model via ollama (hybrid, k=2, not reranked)" in lines
+    assert "Faithfulness judged by judge-model via ollama for both." in lines
+    rows = {line.rsplit(maxsplit=3)[0].strip(): line.split()[-3:] for line in lines[5:]}
+    assert rows["answered"] == ["4", "5", "+1"]
+    assert rows["false_abstain"] == ["1", "0", "-1"]
+    assert rows["passed"] == ["2", "3", "+1"]
+    assert rows["faithfulness"] == ["0.875", "0.900", "+0.025"]
+    assert rows["abstention precision"] == ["0.250", "0.333", "+0.083"]
+    assert rows["cost (USD)"] == ["0.0000", "0.0000", "+0.0000"]

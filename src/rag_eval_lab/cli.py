@@ -28,13 +28,13 @@ from rag_eval_lab.loading import ModelLoader
 from rag_eval_lab.log import configure_logging, timed
 from rag_eval_lab.models import Chunk
 from rag_eval_lab.providers import create_chat_model, create_judge_model
-from rag_eval_lab.providers.base import ProviderError
+from rag_eval_lab.providers.base import ChatModel, ProviderError
 from rag_eval_lab.reranking import RerankError
 from rag_eval_lab.reranking import retrieve as retrieve_with_rerank
 from rag_eval_lab.retrieval import Hit, RetrievalError, RetrievalResult, SearchIndex
 from rag_eval_lab.review import review_dataset
-from rag_eval_lab.runs import RunResult, describe_run, save_run
-from rag_eval_lab.summary import format_answers, format_run
+from rag_eval_lab.runs import Comparison, RunResult, describe_run, save_comparison, save_run
+from rag_eval_lab.summary import format_answers, format_comparison, format_run
 from rag_eval_lab.vector_store import VectorIndexError
 
 app = typer.Typer(
@@ -249,6 +249,14 @@ def eval_command(
             "--retrieval-only", help="Measure retrieval only: no answers, no model calls."
         ),
     ] = False,
+    compare: Annotated[
+        tuple[Path, Path] | None,
+        typer.Option(
+            metavar="CONFIG_A CONFIG_B",
+            help="Run the same questions under two config files and show them side by side. "
+            "Every other setting comes from those files.",
+        ),
+    ] = None,
     verbose: VerboseOption = False,
 ) -> None:
     """Measure retrieval and answers on the labelled question set.
@@ -258,8 +266,24 @@ def eval_command(
     faithfulness (checked by the judge model), abstention precision and recall,
     and a failure type for every failed question (R8.2, R9.1). Writes a results
     file to runs/ with the settings, git commit and timestamp (R8.4).
+
+    With --compare, does all of that for two config files on the same questions
+    and prints every metric and failure count side by side (R8.5).
     """
     configure_logging(verbose)
+    if compare is not None:
+        flags = {
+            "--mode": mode, "--rerank/--no-rerank": rerank, "--provider": provider,
+            "--model": model, "--retrieval-only": retrieval_only or None,
+        }  # fmt: skip
+        used = [flag for flag, value in flags.items() if value is not None]
+        if used:
+            _exit_with_error(
+                f"--compare takes its settings from the two config files, so it can't be "
+                f"combined with {', '.join(used)}. Change the files instead."
+            )
+        _compare(compare, dataset)
+        return
     overrides: dict[str, dict[str, Any]] = {
         "eval": {"dataset": dataset, "modes": mode},
         "rerank": {"enabled": rerank},
@@ -267,7 +291,8 @@ def eval_command(
     }
     settings = _load_settings_with_model(config, overrides, model)
     compare_rerank = rerank if rerank is not None else settings.rerank.model is not None
-    result = _evaluate(settings, compare_rerank, with_answers=not retrieval_only)
+    answer_models = None if retrieval_only else _create_eval_models(settings)
+    result = _evaluate(settings, compare_rerank, answer_models)
     run_file = save_run(result, settings.eval.runs_dir)
 
     breakdown_k = (
@@ -283,19 +308,45 @@ def eval_command(
     typer.echo(f"Saved {run_file}")
 
 
-def _evaluate(settings: Settings, compare_rerank: bool, with_answers: bool) -> RunResult:
-    """Retrieval metrics for every configured mode, then, if asked, the answers.
+def _compare(configs: tuple[Path, Path], dataset: Path | None) -> None:
+    """Evaluate two configurations on the same questions and print them side by side.
 
-    Exits with a clear message on any error. The models are created first, so a
-    missing API key is reported before any slow work.
+    The questions file is --dataset, or else config A's, for both. Every model
+    is created before anything runs, so a missing API key for B is reported
+    before A's run, not after it.
     """
+    first = _load_settings_or_exit(configs[0], {"eval": {"dataset": dataset}})
+    same_questions = {"eval": {"dataset": first.eval.dataset}}
+    both = [first, _load_settings_or_exit(configs[1], same_questions)]
+    answer_models = [_create_eval_models(settings) for settings in both]
+    runs = []
+    for label, path, settings, models in zip("AB", configs, both, answer_models, strict=True):
+        typer.echo(f"{label}: {path}", err=True)
+        runs.append(_evaluate(settings, settings.rerank.model is not None, models))
+    comparison = Comparison(configs=[str(path) for path in configs], runs=runs)
+    comparison_file = save_comparison(comparison, first.eval.runs_dir)
+
+    for line in format_comparison(comparison):
+        typer.echo(line)
+    typer.echo("")
+    typer.echo(f"Saved {comparison_file}")
+
+
+def _create_eval_models(settings: Settings) -> tuple[ChatModel, ChatModel]:
+    """The answer model and the judge, or exit with a clear message (R11.5)."""
     try:
-        models_for_answers = (
-            (create_chat_model(settings), create_judge_model(settings)) if with_answers else None
-        )
+        return create_chat_model(settings), create_judge_model(settings)
     except ProviderError as error:
         _exit_with_error(str(error))
 
+
+def _evaluate(
+    settings: Settings,
+    compare_rerank: bool,
+    answer_models: tuple[ChatModel, ChatModel] | None,
+) -> RunResult:
+    """Retrieval metrics for every configured mode, then, given an answer model and a
+    judge, the answers. Exits with a clear message on any error."""
     models = ModelLoader(settings)
     questions_path = settings.eval.dataset
     try:
@@ -313,8 +364,8 @@ def _evaluate(settings: Settings, compare_rerank: bool, with_answers: bool) -> R
                 loaded, index, settings.eval.modes, settings.eval.ks, rerank_stage=rerank_stage
             )
         answers = None
-        if models_for_answers is not None:
-            answer_model, judge = models_for_answers
+        if answer_models is not None:
+            answer_model, judge = answer_models
             release_cached_gpu_memory()  # room for a local answer model to load on the GPU
             pipeline = AnswerPipeline(
                 mode=settings.retrieval.mode,

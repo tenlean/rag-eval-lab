@@ -1,9 +1,9 @@
-"""Plain-text summary of an evaluation run, for the terminal."""
+"""Plain-text summaries of evaluation runs and comparisons, for the terminal."""
 
-from rag_eval_lab.answer_evaluation import AnswerEvalResult, QuestionOutcome
+from rag_eval_lab.answer_evaluation import AnswerEvalResult, AnswerSummary, QuestionOutcome
 from rag_eval_lab.evaluation import ModeResult
 from rag_eval_lab.failures import FAILURE_TYPES
-from rag_eval_lab.runs import RunResult
+from rag_eval_lab.runs import Comparison, RunResult
 
 
 def format_run(result: RunResult, breakdown_k: int) -> list[str]:
@@ -101,6 +101,130 @@ def cost_lines(result: AnswerEvalResult) -> list[str]:
         f"judge {_cost(summary.judge_cost_usd)})."
         + (" A model has no prices in rag.toml." if summary.total_cost_usd is None else ""),
     ]
+
+
+def format_comparison(comparison: Comparison) -> list[str]:
+    """Every metric and failure count of two runs side by side, with B minus A (R8.5).
+
+    Retrieval rows are for the retrieval each side's answers used (its mode,
+    reranked or not), so they line up with the answer rows below them.
+    """
+    a, b = comparison.runs
+    answers_a, answers_b = a.answers, b.answers
+    if answers_a is None or answers_b is None:
+        raise ValueError("A comparison needs answer results on both sides")
+    dataset = a.run.dataset
+    lines = [
+        f"Comparing on {dataset.name} v{dataset.version}, the same "
+        f"{dataset.questions} questions for both:",
+        f"  A  {comparison.configs[0]}: {pipeline_description(answers_a)}",
+        f"  B  {comparison.configs[1]}: {pipeline_description(answers_b)}",
+    ]
+    if answers_a.judge == answers_b.judge:
+        line = f"Faithfulness judged by {answers_a.judge.label} for both."
+        own = [side for side, r in (("A", answers_a), ("B", answers_b)) if r.judge_is_answer_model]
+        if own:
+            line += (
+                f" It also wrote the answers for {' and '.join(own)}, "
+                "so it may judge them too kindly."
+            )
+        lines.append(line)
+    else:
+        lines += [
+            f"Faithfulness judged by {answers_a.judge.label} for A and "
+            f"{answers_b.judge.label} for B.",
+            "The judges differ, so the faithfulness scores aren't directly comparable.",
+        ]
+    lines.append("")
+
+    rows = [
+        *_retrieval_rows(_pipeline_mode(a, answers_a), _pipeline_mode(b, answers_b)),
+        *_answer_rows(answers_a.summary, answers_b.summary),
+    ]
+    lines += _table(["metric", "A", "B", "B-A"], [_comparison_row(*row) for row in rows])
+    return lines
+
+
+Value = float | int | None
+ComparisonRow = tuple[str, Value, Value, str]
+"""Metric name, A's value, B's value, and the format: "score", "count", "seconds" or "usd"."""
+
+
+def _pipeline_mode(run: RunResult, answers: AnswerEvalResult) -> ModeResult | None:
+    """The retrieval variant the answers were made from, if the run measured it."""
+    reranked = answers.reranker is not None
+    return next(
+        (m for m in run.modes if m.mode == answers.mode and (m.reranker is not None) == reranked),
+        None,
+    )
+
+
+def _retrieval_rows(a: ModeResult | None, b: ModeResult | None) -> list[ComparisonRow]:
+    if a is None or b is None:
+        return []
+    rows: list[ComparisonRow] = [
+        (f"recall@{k}", a.overall.recall_at[k], b.overall.recall_at.get(k), "score")
+        for k in sorted(a.overall.recall_at)
+    ]
+    rows += [
+        ("MRR", a.overall.mrr, b.overall.mrr, "score"),
+        ("nDCG@10", a.overall.ndcg_at_10, b.overall.ndcg_at_10, "score"),
+    ]
+    return rows
+
+
+def _answer_rows(a: AnswerSummary, b: AnswerSummary) -> list[ComparisonRow]:
+    rows: list[ComparisonRow] = [
+        ("answered", a.answered, b.answered, "count"),
+        ("said not found", a.abstained, b.abstained, "count"),
+        ("citation validity", a.citation_validity, b.citation_validity, "score"),
+        ("faithfulness", a.faithfulness, b.faithfulness, "score"),
+        ("abstention precision", a.abstention_precision, b.abstention_precision, "score"),
+        ("abstention recall", a.abstention_recall, b.abstention_recall, "score"),
+        ("passed", a.passed, b.passed, "count"),
+        ("failed", a.failed, b.failed, "count"),
+    ]
+    rows += [
+        (f"  {failure}", a.failures[failure], b.failures[failure], "count")
+        for failure in FAILURE_TYPES
+    ]
+    rows += [
+        ("not answered (errors)", a.errors, b.errors, "count"),
+        ("s per question", a.mean_latency_ms / 1000, b.mean_latency_ms / 1000, "seconds"),
+        ("answer tokens in", a.answer_input_tokens, b.answer_input_tokens, "count"),
+        ("answer tokens out", a.answer_output_tokens, b.answer_output_tokens, "count"),
+        ("judge tokens in", a.judge_input_tokens, b.judge_input_tokens, "count"),
+        ("judge tokens out", a.judge_output_tokens, b.judge_output_tokens, "count"),
+        ("cost (USD)", a.total_cost_usd, b.total_cost_usd, "usd"),
+    ]
+    return rows
+
+
+def _comparison_row(name: str, a: Value, b: Value, kind: str) -> list[str]:
+    difference = "" if a is None or b is None else _format_difference(b - a, kind)
+    return [name, _format_value(a, kind), _format_value(b, kind), difference]
+
+
+def _format_value(value: Value, kind: str) -> str:
+    if value is None:
+        return "n/a"
+    if kind == "count":
+        return f"{value:,}"
+    if kind == "seconds":
+        return f"{value:.1f}"
+    if kind == "usd":
+        return f"{value:.4f}"
+    return f"{value:.3f}"
+
+
+def _format_difference(value: float, kind: str) -> str:
+    if kind == "count":
+        return f"{int(value):+,}"
+    if kind == "seconds":
+        return f"{value:+.1f}"
+    if kind == "usd":
+        return f"{value:+.4f}"
+    return _signed(value)
 
 
 def _ids_by_failure(questions: list[QuestionOutcome]) -> dict[str, list[str]]:
