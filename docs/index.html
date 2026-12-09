@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rag-eval-lab</title>
+<style>
+:root {
+  --bg: #fbfbfa; --surface: #ffffff; --text: #1d1d1f; --muted: #5f6368; --border: #dcdcd7;
+  --accent: #2b5fb4; --code-bg: #f3f3f0;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #151517; --surface: #1e1e21; --text: #e8e8ea; --muted: #a3a3aa; --border: #35353a;
+    --accent: #8ab4f8; --code-bg: #2a2a2e;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 760px; margin: 0 auto; padding: 32px 16px 64px; }
+h1 { font-size: 1.7rem; margin: 0 0 4px; }
+h2 { font-size: 1.3rem; margin: 32px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+p { margin: 6px 0; }
+a { color: var(--accent); }
+.subtitle { color: var(--muted); }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .86em; }
+.card { display: block; background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+  padding: 14px 16px; margin: 14px 0; color: inherit; text-decoration: none; }
+.card:hover, .card:focus-visible { border-color: var(--accent); }
+.card .name { color: var(--accent); font-weight: 600; }
+.card p { color: var(--muted); }
+footer { margin-top: 48px; font-size: .9em; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+<h1>rag-eval-lab</h1>
+<p class="subtitle">A retrieval-augmented generation system that answers questions over documents with
+citations, measures retrieval with and without reranking, and shows where and why each answer fails.</p>
+
+<h2>Examples</h2>
+<a class="card" href="examples/report.html">
+  <span class="name">Failure report</span>
+  <p><code>qwen3:8b</code> vs <code>llama3.1:8b</code> on 60 questions about the uv documentation: every
+  metric side by side, and a card for each failed question showing the chunks, the answer and why it failed.</p>
+</a>
+<a class="card" href="https://github.com/tenlean/rag-eval-lab/blob/main/docs/failure-examples.md">
+  <span class="name">Failure examples</span>
+  <p>One real example of each failure type, from retrieval miss to unsupported claim, walked through
+  with what it says about the pipeline.</p>
+</a>
+
+<footer>
+  <p>Source code, results and design decisions: <a href="https://github.com/tenlean/rag-eval-lab">github.com/tenlean/rag-eval-lab</a></p>
+</footer>
+</main>
+</body>
+</html>
