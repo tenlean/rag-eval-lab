@@ -19,6 +19,7 @@ from rag_eval_lab.dataset import ChunkLabel, DatasetMeta, EvalDataset, EvalQuest
 from rag_eval_lab.models import Chunk
 from rag_eval_lab.providers.base import (
     ChatResponse,
+    GpuPlacement,
     JsonSchema,
     ModelRefusedError,
     ProviderUnavailableError,
@@ -371,6 +372,52 @@ def test_every_question_is_answered_before_any_is_judged() -> None:
     assert log[2 : 2 + answer_calls] == ["answer-model"] * answer_calls
     assert log[2 + answer_calls : 4 + answer_calls] == resets
     assert set(log[4 + answer_calls :]) == {"judge-model"}
+
+
+def test_result_records_each_models_share_of_gpu_memory() -> None:
+    """The GPU share is recorded per model, so a run that differs because Ollama split
+    the model differently shows it (decision 016)."""
+    answer_model = ScriptedChatModel(
+        ANSWERS, model="answer-model", gpu=GpuPlacement(size_bytes=10**9, gpu_bytes=10**9)
+    )
+    judge = ScriptedChatModel(
+        VERDICTS, model="judge-model", gpu=GpuPlacement(size_bytes=8 * 10**9, gpu_bytes=6 * 10**9)
+    )
+
+    result = evaluate_answers(DATASET, FakeSearcher(), PIPELINE, answer_model, judge)
+
+    assert result.answer_model.gpu == answer_model.gpu
+    assert result.judge.gpu == judge.gpu
+    assert (
+        "GPU memory: answers answer-model 1.0 of 1.0 GB (100%); "
+        "judge judge-model 6.0 of 8.0 GB (75%)." in format_answers(result)
+    )
+
+
+def test_no_gpu_line_when_no_model_runs_locally() -> None:
+    assert not any(line.startswith("GPU memory") for line in format_answers(evaluate()))
+
+
+def test_comparison_warns_when_a_model_had_a_different_gpu_share_on_each_side() -> None:
+    def run(judge_gpu_bytes: int) -> RunResult:
+        judge = ScriptedChatModel(
+            VERDICTS,
+            model="judge-model",
+            gpu=GpuPlacement(size_bytes=8 * 10**9, gpu_bytes=judge_gpu_bytes),
+        )
+        return RunResult(run=RUN_INFO, modes=[], answers=evaluate(judge=judge))
+
+    same = format_comparison(Comparison(configs=["a", "b"], runs=[run(6 * 10**9), run(6 * 10**9)]))
+    differ = format_comparison(
+        Comparison(configs=["a", "b"], runs=[run(6 * 10**9), run(7 * 10**9)])
+    )
+
+    assert "A: GPU memory: judge judge-model 6.0 of 8.0 GB (75%)." in same
+    assert not any("so a few of its replies may differ" in line for line in same)
+    assert (
+        "The judge judge-model had 75% of its memory on the GPU for A and 88% for B, "
+        "so a few of its replies may differ for that reason alone." in differ
+    )
 
 
 def test_progress_is_reported_after_each_question_in_each_pass() -> None:

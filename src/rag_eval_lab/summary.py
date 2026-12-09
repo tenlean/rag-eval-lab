@@ -1,6 +1,11 @@
 """Plain-text summaries of evaluation runs and comparisons, for the terminal."""
 
-from rag_eval_lab.answer_evaluation import AnswerEvalResult, AnswerSummary, QuestionOutcome
+from rag_eval_lab.answer_evaluation import (
+    AnswerEvalResult,
+    AnswerSummary,
+    ModelInfo,
+    QuestionOutcome,
+)
 from rag_eval_lab.config import Sampling
 from rag_eval_lab.evaluation import ModeResult
 from rag_eval_lab.failures import FAILURE_TYPES
@@ -46,6 +51,7 @@ def format_answers(result: AnswerEvalResult) -> list[str]:
         f"Answers from {pipeline_description(result)}, {summary.questions} questions:",
         judge_line(result),
         f"Sampling: {sampling_description(result)}.",
+        *gpu_lines(result),
         "",
     ]
     cited = f"{summary.citations} citations"
@@ -98,6 +104,43 @@ def sampling_description(result: AnswerEvalResult) -> str:
     if answers == judge:
         return f"{answers} for the answers and the judge"
     return f"{answers} for the answers, {judge} for the judge"
+
+
+def gpu_lines(result: AnswerEvalResult) -> list[str]:
+    """How much of each local model was in GPU memory, e.g. "GPU memory: answers
+    qwen3:8b 5.6 of 6.6 GB (85%); judge ...". Empty when neither model is local."""
+    parts = [
+        f"{role} {info.model} {_gpu(info)}"
+        for role, info in (("answers", result.answer_model), ("judge", result.judge))
+        if info.gpu is not None
+    ]
+    return [f"GPU memory: {'; '.join(parts)}."] if parts else []
+
+
+def _gpu(info: ModelInfo) -> str:
+    if info.gpu is None:
+        return "unknown"
+    gpu = info.gpu
+    return f"{gpu.gpu_bytes / 1e9:.1f} of {gpu.size_bytes / 1e9:.1f} GB ({gpu.share:.0%})"
+
+
+def _gpu_mismatches(a: AnswerEvalResult, b: AnswerEvalResult) -> list[str]:
+    """A warning when the same model in the same role had a different share of GPU
+    memory on each side: its replies may then differ for that reason alone."""
+    warnings = []
+    for role, info_a, info_b in (
+        ("answer model", a.answer_model, b.answer_model),
+        ("judge", a.judge, b.judge),
+    ):
+        if info_a.label != info_b.label or info_a.gpu is None or info_b.gpu is None:
+            continue
+        share_a, share_b = f"{info_a.gpu.share:.0%}", f"{info_b.gpu.share:.0%}"
+        if share_a != share_b:
+            warnings.append(
+                f"The {role} {info_a.model} had {share_a} of its memory on the GPU for A "
+                f"and {share_b} for B, so a few of its replies may differ for that reason alone."
+            )
+    return warnings
 
 
 def _sampling(sampling: Sampling) -> str:
@@ -164,6 +207,12 @@ def format_comparison(comparison: Comparison) -> list[str]:
         lines.append(f"Sampling: {sampling_a}, on both sides.")
     else:
         lines += [f"Sampling for A: {sampling_a}.", f"Sampling for B: {sampling_b}."]
+    lines += [
+        f"{side}: {line}"
+        for side, r in (("A", answers_a), ("B", answers_b))
+        for line in gpu_lines(r)
+    ]
+    lines += _gpu_mismatches(answers_a, answers_b)
     lines.append("")
 
     rows = [

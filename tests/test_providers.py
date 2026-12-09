@@ -93,6 +93,14 @@ def test_sampling_reaches_local_models_but_not_claude(monkeypatch: pytest.Monkey
     assert create_chat_model(claude, fixed).sampling == Sampling()
 
 
+def test_claude_has_no_gpu_placement(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+
+    model = create_chat_model(settings("anthropic", anthropic={"model": "claude"}))
+
+    assert model.placement() is None
+
+
 def test_missing_judge_section_is_a_clear_error() -> None:
     with pytest.raises(ProviderUnavailableError, match=r"no \[judge\] section"):
         create_judge_model(settings("ollama", ollama={"model": "local"}))

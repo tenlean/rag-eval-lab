@@ -8,7 +8,7 @@ import ollama
 import pytest
 
 from rag_eval_lab.config import GenerationSettings, OllamaSettings, Sampling
-from rag_eval_lab.providers.base import ProviderError, ProviderUnavailableError
+from rag_eval_lab.providers.base import GpuPlacement, ProviderError, ProviderUnavailableError
 from rag_eval_lab.providers.ollama_provider import OllamaChatModel
 
 SCHEMA = {"type": "object", "properties": {"answer": {"type": "string"}}}
@@ -18,12 +18,21 @@ class FakeOllamaClient:
     """Records each chat request and replies with a canned response, or raises."""
 
     def __init__(
-        self, response: ollama.ChatResponse | None = None, error: Exception | None = None
+        self,
+        response: ollama.ChatResponse | None = None,
+        error: Exception | None = None,
+        loaded: list[ollama.ProcessResponse.Model] | None = None,
     ) -> None:
         self.response = response or reply('{"answer": "hi"}')
         self.error = error
+        self.loaded = loaded or []
         self.requests: list[dict[str, Any]] = []
         self.unloads: list[dict[str, Any]] = []
+
+    def ps(self) -> ollama.ProcessResponse:
+        if self.error is not None:
+            raise self.error
+        return ollama.ProcessResponse(models=self.loaded)
 
     def generate(self, **request: Any) -> None:
         if self.error is not None:
@@ -123,6 +132,27 @@ def test_reset_leaves_an_unreachable_server_for_the_next_request_to_report() -> 
 
     with pytest.raises(ProviderUnavailableError, match="isn't running"):
         make_model(client).complete("s", "u", SCHEMA)
+
+
+def loaded_model(name: str, size: int, size_vram: int) -> ollama.ProcessResponse.Model:
+    return ollama.ProcessResponse.Model(model=name, name=name, size=size, size_vram=size_vram)
+
+
+def test_placement_reports_how_much_of_the_model_is_in_gpu_memory() -> None:
+    """A different GPU/CPU split can change replies, so eval records it (decision 016)."""
+    client = FakeOllamaClient(
+        loaded=[loaded_model("llama3.1:8b", 6_000, 6_000), loaded_model("qwen3:8b", 8_000, 6_000)]
+    )
+
+    placement = make_model(client).placement()
+
+    assert placement == GpuPlacement(size_bytes=8_000, gpu_bytes=6_000)
+    assert placement is not None and placement.share == 0.75
+
+
+def test_placement_is_unknown_when_the_model_is_not_loaded_or_ollama_is_down() -> None:
+    assert make_model(FakeOllamaClient(loaded=[])).placement() is None
+    assert make_model(FakeOllamaClient(error=ConnectionError("refused"))).placement() is None
 
 
 def test_complete_records_tokens_latency_and_zero_cost() -> None:

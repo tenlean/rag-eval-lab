@@ -47,6 +47,7 @@ from rag_eval_lab.judging import JudgeError, Judgement, judge_answer, judge_prom
 from rag_eval_lab.metrics import mean
 from rag_eval_lab.providers.base import (
     ChatModel,
+    GpuPlacement,
     ModelCall,
     ProviderError,
     ProviderUnavailableError,
@@ -62,6 +63,8 @@ class ModelInfo(BaseModel):
     model: str
     sampling: Sampling = Sampling()
     """The temperature and seed it used; None where it kept the model's default."""
+    gpu: GpuPlacement | None = None
+    """How much of a local model was in GPU memory during its pass; None if unknown."""
 
     @property
     def label(self) -> str:
@@ -213,6 +216,7 @@ def evaluate_answers(
         answered.append(_answer(question, searcher, pipeline, depth, answer_model, clock))
         if on_progress is not None:
             on_progress("answer", position, total, answered[-1].outcome)
+    answer_gpu = answer_model.placement()
 
     _reset(answer_model, judge)
     outcomes = []
@@ -220,14 +224,15 @@ def evaluate_answers(
         outcomes.append(_judge(item, depth, judge, clock))
         if on_progress is not None:
             on_progress("judge", position, total, outcomes[-1])
+    judge_gpu = judge.placement()
 
     return AnswerEvalResult(
         mode=pipeline.mode,
         k=pipeline.k,
         candidates=depth,
         reranker=pipeline.reranker.model_name if pipeline.reranker else None,
-        answer_model=_model_info(answer_model),
-        judge=_model_info(judge),
+        answer_model=_model_info(answer_model, answer_gpu),
+        judge=_model_info(judge, judge_gpu),
         answer_prompt_sha256=_sha256(system_prompt()),
         judge_prompt_sha256=_sha256(judge_prompt()),
         summary=summarize_answers(outcomes),
@@ -235,8 +240,8 @@ def evaluate_answers(
     )
 
 
-def _model_info(model: ChatModel) -> ModelInfo:
-    return ModelInfo(provider=model.provider, model=model.model, sampling=model.sampling)
+def _model_info(model: ChatModel, gpu: GpuPlacement | None) -> ModelInfo:
+    return ModelInfo(provider=model.provider, model=model.model, sampling=model.sampling, gpu=gpu)
 
 
 def _reset(*models: ChatModel) -> None:
