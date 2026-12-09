@@ -14,6 +14,7 @@ from importlib import resources
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from rag_eval_lab import model_json
 from rag_eval_lab.answering import Answer
 from rag_eval_lab.providers.base import ChatModel, JsonSchema, ModelCall
 
@@ -123,7 +124,7 @@ def build_judge_message(answer: Answer, cited_chunks: dict[str, str]) -> str:
 
 def _parse_reply(text: str) -> _JudgeReply:
     try:
-        return _JudgeReply.model_validate(json.loads(text))
+        return _JudgeReply.model_validate(model_json.loads(text))
     except (json.JSONDecodeError, ValidationError) as error:
         excerpt = text if len(text) <= 300 else text[:300] + "..."
         raise JudgeError(f"The judge's reply wasn't the expected JSON: {excerpt!r}") from error
