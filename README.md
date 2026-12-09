@@ -9,7 +9,8 @@ A retrieval-augmented generation (RAG) system that answers questions over docume
 - **Retrieve** with vector search, BM25 keyword search, or a hybrid of both
 - **Rerank** candidates with a cross-encoder, and measure whether it helps
 - **Answer** using only the retrieved text, citing sources, and saying "not found" instead of guessing
-- **Run for free** on a local model, or with Claude, and compare the two on the same tests
+- **Run for free** on local models through Ollama; Claude is supported too
+- **Compare** any two configurations on the same questions, side by side
 - **Evaluate** against a hand-labelled question set: recall@k, MRR, nDCG, faithfulness, abstention accuracy
 - **Show failures**: every wrong answer is classified (retrieval miss, ranking miss, unsupported claim, invalid citation, false answer, false abstain) in an HTML report
 
@@ -52,11 +53,11 @@ The documents do not cover how to install uv with Nix.
 
 Every citation is checked: an answer that cites a chunk it was never given, or cites nothing, gets a warning. `--json` prints the full record of an answer: the chunks the model saw, the provider, model, tokens, latency and cost.
 
-**Choosing a model.** Answers come from a local model through Ollama (`qwen3:8b`, free) or from Claude (`claude-sonnet-5-5`), set in `rag.toml` or per question:
+**Choosing a model.** Answers come from a local model through Ollama (`qwen3:8b` by default, free), set in `rag.toml` or per question with `--model`. Claude is supported as well, through `--provider anthropic` or [`configs/claude.toml`](configs/claude.toml) (`claude-sonnet-5-5`, needs `ANTHROPIC_API_KEY`, see `.env.example`). Every benchmark in this README is run locally; there are no Claude numbers here.
 
 ```bash
-uv run rag ask "..." --provider anthropic                 # needs ANTHROPIC_API_KEY (see .env.example)
-uv run rag ask "..." --provider ollama --model llama3.1:8b
+uv run rag ask "..." --model llama3.1:8b       # another local model
+uv run rag ask "..." --provider anthropic      # Claude
 ```
 
 If a provider isn't ready, `ask` says what to do: start Ollama, pull the model, or set the API key.
@@ -83,11 +84,14 @@ The evaluation set is 60 questions about the [uv documentation](data/README.md):
 
 ```bash
 uv run rag ingest data/corpus/uv-docs   # index the corpus (803 chunks)
-uv run rag eval                         # recall@k, MRR and nDCG@10 for each retrieval mode
+uv run rag eval                         # retrieval and answer metrics (about 10 minutes)
+uv run rag eval --retrieval-only        # retrieval metrics only, in seconds
 uv run rag review                       # check labels by hand, one question at a time
 ```
 
-Each `eval` run is saved to `runs/` with its settings, git commit and timestamp, so runs can be compared.
+Each `eval` run is saved to `runs/` with its settings, git commit and timestamp, and every question's chunks, answer, judgement and failure type.
+
+### Retrieval
 
 Results on 49 answerable questions, with and without reranking the top 30 candidates (`cross-encoder/ms-marco-MiniLM-L6-v2`). Both models ran on an NVIDIA RTX 2070 SUPER.
 
@@ -111,7 +115,7 @@ Results on 49 answerable questions, with and without reranking the top 30 candid
 - **Putting the heading path in front of each chunk helps a little.** Turning it off lowers hybrid nDCG@10 from 0.844 to 0.808 (without reranking).
 - **Caveat:** labels were completed by looking at what these retrievers found, which can favour them. The hand review also looked at the top unlabelled results to correct for that.
 
-### Which reranker?
+#### Which reranker?
 
 Four cross-encoders, each reranking the top 30 hybrid candidates on the GPU:
 
