@@ -18,7 +18,7 @@ from rag_eval_lab.config import (
     load_settings,
 )
 from rag_eval_lab.dataset import DatasetError, check_against_index, load_dataset
-from rag_eval_lab.devices import DeviceError
+from rag_eval_lab.devices import DeviceError, release_cached_gpu_memory
 from rag_eval_lab.embedding import EmbeddingError
 from rag_eval_lab.evaluation import RerankStage, evaluate_retrieval
 from rag_eval_lab.indexing import HEADING_SEPARATOR
@@ -315,6 +315,7 @@ def _evaluate(settings: Settings, compare_rerank: bool, with_answers: bool) -> R
         answers = None
         if models_for_answers is not None:
             answer_model, judge = models_for_answers
+            release_cached_gpu_memory()  # room for a local answer model to load on the GPU
             pipeline = AnswerPipeline(
                 mode=settings.retrieval.mode,
                 k=settings.retrieval.k,
